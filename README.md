@@ -1,36 +1,58 @@
-# Restaurant Ordering Platform
+# RestaurantOS - Modern QR Code Restaurant Ordering Platform
 
-A modern restaurant ordering platform with QR-based ordering, real-time kitchen sync, and beautiful menus.
+A comprehensive restaurant ordering platform with QR code table management, real-time kitchen dashboard, and admin panel for menu management.
 
-## 🚀 Tech Stack
+## 🚀 Features
 
-- **Frontend**: React + Vite + TypeScript + Tailwind CSS
-- **Backend**: Prisma + PostgreSQL
-- **Animations**: Framer Motion
-- **UI**: Lucide Icons, React Hot Toast
+### Customer Experience
+- **QR Code Ordering**: Scan table QR codes to access the menu
+- **Browse Menu**: View items by category with dietary information
+- **Place Orders**: Add items to cart and place orders with table number
+- **Real-time Updates**: Get instant order confirmations
 
-## 📁 Project Structure
+### Kitchen Management
+- **Real-time Dashboard**: Live order updates via Socket.io
+- **Kanban Board**: Manage orders across 4 stages (New → Cooking → Ready → Served)
+- **Table Tracking**: See which table each order is from
+- **Status Updates**: Drag-and-drop or button-based order status changes
 
-```
-.
-├── vite-app/          # React + Vite frontend application
-│   ├── src/
-│   │   ├── pages/     # HomePage, MenuPage
-│   │   ├── lib/       # Utilities
-│   │   └── App.tsx
-│   └── package.json
-├── prisma/            # Database schema and seeds
-│   ├── schema.prisma
-│   └── seed.ts
-└── package.json       # Root package.json for database scripts
-```
+### Admin Dashboard
+- **Menu Management**: Add, edit, delete menu items
+- **Availability Toggle**: Mark items in/out of stock instantly
+- **Category Management**: Organize menu with custom categories
+- **QR Code Generation**: 
+  - Bulk create QR codes for all tables
+  - Add individual tables as needed
+  - Download QR codes as PNG or ZIP
+  - Print and place on tables
 
-## 🛠️ Setup
+## 🛠️ Tech Stack
 
-### 1. Install Dependencies
+- **Frontend**: React, TypeScript, Vite, Tailwind CSS, Framer Motion
+- **Backend**: Node.js, Express, Socket.io
+- **Database**: PostgreSQL with Prisma ORM
+- **QR Codes**: qrcode.react, jszip, file-saver
+- **Real-time**: Socket.io for live updates
+
+## 📋 Prerequisites
+
+- Node.js (v18 or higher)
+- PostgreSQL (v14 or higher)
+- npm or yarn
+
+## 🔧 Installation
+
+### 1. Clone the repository
 
 ```bash
-# Install root dependencies (Prisma)
+git clone https://github.com/rahulreddyekkati/menu.main.git
+cd menu.main
+```
+
+### 2. Install dependencies
+
+```bash
+# Install root dependencies
 npm install
 
 # Install frontend dependencies
@@ -39,72 +61,143 @@ npm install
 cd ..
 ```
 
-### 2. Setup Database
+### 3. Set up environment variables
+
+Create a `.env` file in the root directory:
 
 ```bash
-# Push database schema
+cp .env.example .env
+```
+
+Update the `.env` file with your database credentials:
+
+```env
+DATABASE_URL="postgresql://username:password@localhost:5432/restaurant_saas_db"
+NEXT_PUBLIC_APP_URL=http://localhost:3000
+KITCHEN_SESSION_SECRET=your_random_secret_key_min_32_chars
+```
+
+Create a `.env` file in the `vite-app` directory:
+
+```bash
+cd vite-app
+cp .env.example .env
+```
+
+Update `vite-app/.env`:
+
+```env
+VITE_API_URL=http://localhost:5001
+```
+
+### 4. Set up the database
+
+```bash
+# Push the database schema
 npm run db:push
 
-# Seed with sample data
+# Seed the database with sample data
 npm run db:seed
 ```
 
-### 3. Run Development Server
+### 5. Run the application
 
+Open two terminal windows:
+
+**Terminal 1 - Backend:**
+```bash
+npm run backend
+```
+
+**Terminal 2 - Frontend:**
 ```bash
 npm run dev
 ```
 
-The app will be available at **http://localhost:3000**
+## 🌐 Access the Application
 
-## 📱 Features
+- **Customer Menu**: http://localhost:3000/menu/dragon-wok?table=1
+- **Kitchen Dashboard**: http://localhost:3000/kitchen/dragon-wok
+- **Admin Dashboard**: http://localhost:3000/admin/dragon-wok
+- **Backend API**: http://localhost:5001
 
-- ✅ Beautiful Zomato/Swiggy-style UI
-- ✅ Search functionality
-- ✅ Add to cart with quantity controls
-- ✅ Cart drawer with smooth animations
-- ✅ Toast notifications
-- ✅ Responsive design
-- ✅ Framer Motion animations
+## 📱 QR Code Setup
 
-## 🎯 Pages
+1. Go to Admin Dashboard → QR Codes tab
+2. Enter the number of tables (1-100)
+3. Click "Create Tables & QR Codes"
+4. Download individual QR codes or all as ZIP
+5. Print and place QR codes on tables
 
-- **/** - Homepage with features and CTA
-- **/menu** - Menu page with cart functionality
+Each QR code links to: `/menu/{restaurant-slug}?table={number}`
 
-## 🗄️ Database
+## 🗄️ Database Schema
 
-The app uses PostgreSQL with Prisma ORM. Sample data includes:
-- Demo Cafe restaurant
-- 4 categories (Appetizers, Main Courses, Desserts, Beverages)
-- 10+ menu items
-- 10 tables
+- **Restaurant**: Restaurant information and settings
+- **MenuItem**: Menu items with pricing and dietary info
+- **Category**: Menu categories for organization
+- **Table**: Tables with QR codes
+- **Order**: Customer orders with status tracking
+- **OrderItem**: Individual items in orders
 
-## 📝 Environment Variables
+## 📚 API Endpoints
 
-Create a `.env` file in the root:
+### Restaurants
+- `GET /api/restaurants` - List all restaurants
+- `GET /api/restaurants/:slug` - Get restaurant details
+- `PATCH /api/restaurants/:slug` - Update restaurant
 
-```env
-DATABASE_URL="postgresql://restaurant_saas_user:Err%402160@localhost:5432/restaurant_saas_db"
-```
+### Menu Items
+- `POST /api/restaurants/:slug/menu-items` - Create menu item
+- `PATCH /api/menu-items/:itemId` - Update menu item
+- `DELETE /api/menu-items/:itemId` - Delete menu item
 
-## 🚀 Deployment
+### Categories
+- `POST /api/restaurants/:slug/categories` - Create category
+- `PATCH /api/categories/:categoryId` - Update category
+- `DELETE /api/categories/:categoryId` - Delete category
 
-### Frontend (Vite)
-```bash
-cd vite-app
-npm run build
-```
+### Tables
+- `GET /api/restaurants/:slug/tables` - Get all tables
+- `POST /api/restaurants/:slug/tables/bulk` - Create multiple tables
+- `POST /api/restaurants/:slug/tables` - Add single table
 
-Deploy the `vite-app/dist` folder to:
-- Vercel
-- Netlify
-- Cloudflare Pages
+### Orders
+- `GET /api/restaurants/:slug/orders` - Get restaurant orders
+- `POST /api/orders` - Create order
+- `PATCH /api/orders/:orderId/status` - Update order status
+- `GET /api/orders/:orderId` - Get order details
 
-### Database
-- Use Supabase, Neon, or Railway for PostgreSQL hosting
+## 🔐 Security Notes
+
+- Never commit `.env` files to Git
+- Use strong secrets for `KITCHEN_SESSION_SECRET`
+- Implement authentication before production deployment
+- Use HTTPS in production
+- Sanitize all user inputs
+
+## 🚧 Future Enhancements
+
+- [ ] User authentication (Clerk integration)
+- [ ] Payment processing (Stripe)
+- [ ] Order analytics and reports
+- [ ] Multi-restaurant support
+- [ ] SMS/Email notifications
+- [ ] Table capacity management
+- [ ] Customer order history
 
 ## 📄 License
 
-MIT
-# menu.main
+MIT License - see LICENSE file for details
+
+## 👨‍💻 Author
+
+Rahul Reddy Ekkati
+
+## 🤝 Contributing
+
+Contributions, issues, and feature requests are welcome!
+
+---
+
+**Built with ❤️ for modern restaurants**

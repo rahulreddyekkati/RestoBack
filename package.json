@@ -1,0 +1,32 @@
+{
+  "name": "restaurant-backend",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "dev": "cd vite-app && npm run dev",
+    "backend": "node backend/server.js",
+    "build": "cd vite-app && npm run build",
+    "preview": "cd vite-app && npm run preview",
+    "db:push": "prisma db push",
+    "db:seed": "tsx prisma/seed.ts",
+    "db:generate": "prisma generate"
+  },
+  "dependencies": {
+    "@prisma/adapter-pg": "^7.2.0",
+    "@prisma/client": "^7.2.0",
+    "bcryptjs": "^3.0.3",
+    "cors": "^2.8.5",
+    "dotenv": "^17.2.3",
+    "express": "^5.2.1",
+    "pg": "^8.16.3",
+    "prisma": "^7.2.0",
+    "socket.io": "^4.8.1"
+  },
+  "devDependencies": {
+    "@types/bcryptjs": "^2.4.6",
+    "@types/node": "^20",
+    "@types/pg": "^8.16.0",
+    "tsx": "^4.21.0",
+    "typescript": "^5"
+  }
+}

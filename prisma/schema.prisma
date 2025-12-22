@@ -1,0 +1,156 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+
+model User {
+  id            String              @id @default(cuid())
+  clerkUserId   String              @unique
+  email         String              @unique
+  createdAt     DateTime            @default(now())
+  updatedAt     DateTime            @updatedAt
+  restaurants   RestaurantMember[]
+}
+
+model Restaurant {
+  id                    String              @id @default(cuid())
+  name                  String
+  slug                  String              @unique
+  country               String              // USA, UK, India, etc.
+  currency              String              // USD, GBP, INR, etc.
+  
+  // Branding
+  logoUrl               String?
+  themePrimary          String?             // Hex color
+  themeAccent           String?             // Hex color
+  cuisine               String?             // Italian, Mexican, Asian, etc.
+  emoji                 String?             // Restaurant emoji for visual representation
+  rating                Float?              @default(4.5)
+  deliveryTime          String?             @default("30 mins")
+  
+  // Subscription
+  stripeCustomerId      String?             @unique
+  stripeSubscriptionId  String?             @unique
+  subscriptionStatus    String              @default("inactive") // active, past_due, unpaid, canceled, incomplete, trialing
+  planTier              String              @default("free")     // free, basic, pro
+  currentPeriodEnd      DateTime?
+  
+  // Kitchen Access
+  kitchenPinHash        String?
+  kitchenPinUpdatedAt   DateTime?
+  
+  createdAt             DateTime            @default(now())
+  updatedAt             DateTime            @updatedAt
+  
+  // Relations
+  members               RestaurantMember[]
+  categories            Category[]
+  menuItems             MenuItem[]
+  tables                Table[]
+  orders                Order[]
+  
+  @@index([slug])
+  @@index([stripeCustomerId])
+}
+
+model RestaurantMember {
+  id            String      @id @default(cuid())
+  restaurantId  String
+  userId        String
+  role          String      @default("OWNER") // OWNER, MANAGER
+  createdAt     DateTime    @default(now())
+  
+  restaurant    Restaurant  @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+  user          User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  
+  @@unique([restaurantId, userId])
+  @@index([userId])
+}
+
+model Category {
+  id            String      @id @default(cuid())
+  restaurantId  String
+  name          String
+  sortOrder     Int         @default(0)
+  createdAt     DateTime    @default(now())
+  updatedAt     DateTime    @updatedAt
+  
+  restaurant    Restaurant  @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+  menuItems     MenuItem[]
+  
+  @@index([restaurantId])
+}
+
+model MenuItem {
+  id            String      @id @default(cuid())
+  restaurantId  String
+  categoryId    String
+  name          String
+  description   String?
+  price         Float
+  imageUrl      String?
+  emoji         String?     // Fallback emoji for visual representation
+  isAvailable   Boolean     @default(true)
+  isVegetarian  Boolean     @default(false)
+  isVegan       Boolean     @default(false)
+  isGlutenFree  Boolean     @default(false)
+  spiceLevel    Int         @default(0)      // 0=none, 1=mild, 2=medium, 3=hot
+  createdAt     DateTime    @default(now())
+  updatedAt     DateTime    @updatedAt
+  
+  restaurant    Restaurant  @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+  category      Category    @relation(fields: [categoryId], references: [id], onDelete: Cascade)
+  orderItems    OrderItem[]
+  
+  @@index([restaurantId])
+  @@index([categoryId])
+}
+
+model Table {
+  id            String      @id @default(cuid())
+  restaurantId  String
+  number        Int
+  label         String?
+  createdAt     DateTime    @default(now())
+  updatedAt     DateTime    @updatedAt
+  
+  restaurant    Restaurant  @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+  
+  @@unique([restaurantId, number])
+  @@index([restaurantId])
+}
+
+model Order {
+  id                  String      @id @default(cuid())
+  restaurantId        String
+  tableNumberSnapshot Int
+  status              String      @default("received") // received, cooking, ready, served
+  createdAt           DateTime    @default(now())
+  updatedAt           DateTime    @updatedAt
+  
+  restaurant          Restaurant  @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+  items               OrderItem[]
+  
+  @@index([restaurantId])
+  @@index([status])
+  @@index([createdAt])
+}
+
+model OrderItem {
+  id                  String      @id @default(cuid())
+  orderId             String
+  menuItemIdSnapshot  String
+  nameSnapshot        String
+  priceSnapshot       Float
+  quantity            Int         @default(1)
+  notes               String?
+  
+  order               Order       @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  menuItem            MenuItem?   @relation(fields: [menuItemIdSnapshot], references: [id], onDelete: SetNull)
+  
+  @@index([orderId])
+}
