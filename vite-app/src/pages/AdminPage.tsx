@@ -50,7 +50,7 @@ const AdminPage = () => {
     const { restaurantSlug } = useParams<{ restaurantSlug: string }>();
     const [restaurant, setRestaurant] = useState<Restaurant | null>(null);
     const [loading, setLoading] = useState(true);
-    const [activeTab, setActiveTab] = useState<'menu' | 'categories' | 'qrcodes' | 'settings'>('menu');
+    const [activeTab, setActiveTab] = useState<'menu' | 'categories' | 'qrcodes' | 'analytics' | 'settings'>('menu');
     const [showItemModal, setShowItemModal] = useState(false);
     const [editingItem, setEditingItem] = useState<MenuItem | null>(null);
     const [showCategoryModal, setShowCategoryModal] = useState(false);
@@ -63,6 +63,11 @@ const AdminPage = () => {
     const [tableCount, setTableCount] = useState('');
     const [creatingTables, setCreatingTables] = useState(false);
     const qrRefs = useRef<{ [key: number]: HTMLDivElement | null }>({});
+
+    // Analytics states
+    const [analytics, setAnalytics] = useState<any>(null);
+    const [analyticsDate, setAnalyticsDate] = useState(new Date().toISOString().split('T')[0]);
+    const [loadingAnalytics, setLoadingAnalytics] = useState(false);
 
     // Form states
     const [itemForm, setItemForm] = useState({
@@ -99,6 +104,28 @@ const AdminPage = () => {
             setLoading(false);
         }
     };
+
+    const fetchAnalytics = async (date?: string) => {
+        setLoadingAnalytics(true);
+        try {
+            const dateParam = date || analyticsDate;
+            const res = await fetch(`http://localhost:5001/api/restaurants/${restaurantSlug}/analytics?date=${dateParam}`);
+            const data = await res.json();
+            setAnalytics(data);
+        } catch (error) {
+            console.error('Error fetching analytics:', error);
+            toast.error('Failed to load analytics');
+        } finally {
+            setLoadingAnalytics(false);
+        }
+    };
+
+    // Fetch analytics when tab changes to analytics or date changes
+    useEffect(() => {
+        if (activeTab === 'analytics' && restaurantSlug) {
+            fetchAnalytics();
+        }
+    }, [activeTab, analyticsDate, restaurantSlug]);
 
     const handleToggleAvailability = async (itemId: string, currentStatus: boolean) => {
         try {
@@ -459,6 +486,15 @@ const AdminPage = () => {
                             QR Codes
                         </button>
                         <button
+                            onClick={() => setActiveTab('analytics')}
+                            className={`py-4 px-2 border-b-2 font-medium text-sm transition-colors ${activeTab === 'analytics'
+                                ? 'border-blue-500 text-blue-600'
+                                : 'border-transparent text-gray-500 hover:text-gray-700'
+                                }`}
+                        >
+                            Analytics
+                        </button>
+                        <button
                             onClick={() => setActiveTab('settings')}
                             className={`py-4 px-2 border-b-2 font-medium text-sm transition-colors ${activeTab === 'settings'
                                 ? 'border-blue-500 text-blue-600'
@@ -737,6 +773,187 @@ const AdminPage = () => {
                                         </button>
                                     </div>
                                 ))}
+                            </div>
+                        )}
+                    </div>
+                )}
+
+                {activeTab === 'analytics' && (
+                    <div>
+                        {/* Analytics Header with Date Picker */}
+                        <div className="flex justify-between items-center mb-6">
+                            <div>
+                                <h2 className="text-xl font-bold text-gray-900">Analytics Dashboard</h2>
+                                <p className="text-sm text-gray-500">View your restaurant performance metrics</p>
+                            </div>
+                            <div>
+                                <input
+                                    type="date"
+                                    value={analyticsDate}
+                                    onChange={(e) => setAnalyticsDate(e.target.value)}
+                                    max={new Date().toISOString().split('T')[0]}
+                                    className="px-4 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
+                                />
+                            </div>
+                        </div>
+
+                        {loadingAnalytics ? (
+                            <div className="flex justify-center items-center py-12">
+                                <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-blue-600"></div>
+                            </div>
+                        ) : analytics ? (
+                            <div className="space-y-6">
+                                {/* Metric Cards */}
+                                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+                                    {/* Total Revenue */}
+                                    <div className="bg-gradient-to-br from-green-50 to-green-100 rounded-lg p-6 border border-green-200">
+                                        <div className="flex items-center justify-between mb-2">
+                                            <h3 className="text-sm font-medium text-green-900">Total Revenue</h3>
+                                            <span className="text-2xl">💰</span>
+                                        </div>
+                                        <p className="text-3xl font-bold text-green-700">
+                                            ${analytics.revenue.total.toFixed(2)}
+                                        </p>
+                                        <p className="text-xs text-green-600 mt-1">
+                                            {analytics.revenue.sessionsCount} closed sessions
+                                        </p>
+                                    </div>
+
+                                    {/* Avg Bill per Session */}
+                                    <div className="bg-gradient-to-br from-blue-50 to-blue-100 rounded-lg p-6 border border-blue-200">
+                                        <div className="flex items-center justify-between mb-2">
+                                            <h3 className="text-sm font-medium text-blue-900">Avg Bill/Session</h3>
+                                            <span className="text-2xl">📊</span>
+                                        </div>
+                                        <p className="text-3xl font-bold text-blue-700">
+                                            ${analytics.revenue.avgBillPerSession.toFixed(2)}
+                                        </p>
+                                        <p className="text-xs text-blue-600 mt-1">
+                                            Per table session
+                                        </p>
+                                    </div>
+
+                                    {/* Total Orders */}
+                                    <div className="bg-gradient-to-br from-purple-50 to-purple-100 rounded-lg p-6 border border-purple-200">
+                                        <div className="flex items-center justify-between mb-2">
+                                            <h3 className="text-sm font-medium text-purple-900">Total Orders</h3>
+                                            <span className="text-2xl">📦</span>
+                                        </div>
+                                        <p className="text-3xl font-bold text-purple-700">
+                                            {analytics.orders.total}
+                                        </p>
+                                        <p className="text-xs text-purple-600 mt-1">
+                                            Orders placed
+                                        </p>
+                                    </div>
+
+                                    {/* Active Sessions */}
+                                    <div className="bg-gradient-to-br from-orange-50 to-orange-100 rounded-lg p-6 border border-orange-200">
+                                        <div className="flex items-center justify-between mb-2">
+                                            <h3 className="text-sm font-medium text-orange-900">Active Sessions</h3>
+                                            <span className="text-2xl">🍽️</span>
+                                        </div>
+                                        <p className="text-3xl font-bold text-orange-700">
+                                            {analytics.sessions.active}
+                                        </p>
+                                        <p className="text-xs text-orange-600 mt-1">
+                                            Currently dining
+                                        </p>
+                                    </div>
+                                </div>
+
+                                {/* Session & Order Details */}
+                                <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                                    {/* Session Statistics */}
+                                    <div className="bg-white rounded-lg shadow p-6">
+                                        <h3 className="text-lg font-bold text-gray-900 mb-4">Session Statistics</h3>
+                                        <div className="space-y-3">
+                                            <div className="flex justify-between items-center py-2 border-b">
+                                                <span className="text-gray-600">Total Sessions</span>
+                                                <span className="font-semibold text-gray-900">{analytics.sessions.total}</span>
+                                            </div>
+                                            <div className="flex justify-between items-center py-2 border-b">
+                                                <span className="text-gray-600">Closed Sessions</span>
+                                                <span className="font-semibold text-gray-900">{analytics.sessions.closed}</span>
+                                            </div>
+                                            <div className="flex justify-between items-center py-2 border-b">
+                                                <span className="text-gray-600">Active Sessions</span>
+                                                <span className="font-semibold text-green-600">{analytics.sessions.active}</span>
+                                            </div>
+                                            <div className="flex justify-between items-center py-2">
+                                                <span className="text-gray-600">Avg Duration</span>
+                                                <span className="font-semibold text-gray-900">{analytics.sessions.avgDuration} min</span>
+                                            </div>
+                                        </div>
+                                    </div>
+
+                                    {/* Orders by Status */}
+                                    <div className="bg-white rounded-lg shadow p-6">
+                                        <h3 className="text-lg font-bold text-gray-900 mb-4">Orders by Status</h3>
+                                        <div className="space-y-3">
+                                            <div className="flex justify-between items-center">
+                                                <div className="flex items-center gap-2">
+                                                    <span className="w-3 h-3 bg-blue-500 rounded-full"></span>
+                                                    <span className="text-gray-600">Received</span>
+                                                </div>
+                                                <span className="font-semibold text-gray-900">{analytics.orders.byStatus.received}</span>
+                                            </div>
+                                            <div className="flex justify-between items-center">
+                                                <div className="flex items-center gap-2">
+                                                    <span className="w-3 h-3 bg-orange-500 rounded-full"></span>
+                                                    <span className="text-gray-600">Cooking</span>
+                                                </div>
+                                                <span className="font-semibold text-gray-900">{analytics.orders.byStatus.cooking}</span>
+                                            </div>
+                                            <div className="flex justify-between items-center">
+                                                <div className="flex items-center gap-2">
+                                                    <span className="w-3 h-3 bg-green-500 rounded-full"></span>
+                                                    <span className="text-gray-600">Ready</span>
+                                                </div>
+                                                <span className="font-semibold text-gray-900">{analytics.orders.byStatus.ready}</span>
+                                            </div>
+                                            <div className="flex justify-between items-center">
+                                                <div className="flex items-center gap-2">
+                                                    <span className="w-3 h-3 bg-gray-500 rounded-full"></span>
+                                                    <span className="text-gray-600">Served</span>
+                                                </div>
+                                                <span className="font-semibold text-gray-900">{analytics.orders.byStatus.served}</span>
+                                            </div>
+                                        </div>
+                                    </div>
+                                </div>
+
+                                {/* Popular Items */}
+                                <div className="bg-white rounded-lg shadow p-6">
+                                    <h3 className="text-lg font-bold text-gray-900 mb-4">Top Selling Items</h3>
+                                    {analytics.popularItems.length > 0 ? (
+                                        <div className="space-y-3">
+                                            {analytics.popularItems.map((item: any, index: number) => (
+                                                <div key={index} className="flex items-center justify-between py-3 border-b last:border-0">
+                                                    <div className="flex items-center gap-3">
+                                                        <div className="w-8 h-8 bg-blue-100 rounded-full flex items-center justify-center text-blue-700 font-bold text-sm">
+                                                            #{index + 1}
+                                                        </div>
+                                                        <div>
+                                                            <p className="font-semibold text-gray-900">{item.name}</p>
+                                                            <p className="text-sm text-gray-500">{item.quantity} orders</p>
+                                                        </div>
+                                                    </div>
+                                                    <div className="text-right">
+                                                        <p className="font-bold text-green-600">${item.revenue.toFixed(2)}</p>
+                                                        <p className="text-xs text-gray-500">revenue</p>
+                                                    </div>
+                                                </div>
+                                            ))}
+                                        </div>
+                                    ) : (
+                                        <p className="text-gray-500 text-center py-8">No orders for this date</p>
+                                    )}
+                                </div>
+                            </div>
+                        ) : (
+                            <div className="bg-white rounded-lg shadow p-12 text-center">
+                                <p className="text-gray-500">No analytics data available</p>
                             </div>
                         )}
                     </div>

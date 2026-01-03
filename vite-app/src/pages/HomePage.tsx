@@ -43,10 +43,15 @@ export default function HomePage() {
                             </div>
                             <span className="text-2xl font-bold text-gray-900">RestaurantOS</span>
                         </div>
-                        <div className="flex items-center gap-4">
-                            <Link to="/menu">
+                        <div className="flex items-center gap-3">
+                            <Link to="/login">
+                                <button className="px-6 py-2.5 text-gray-700 hover:text-gray-900 font-semibold transition-colors">
+                                    Login
+                                </button>
+                            </Link>
+                            <Link to="/signup">
                                 <button className="px-6 py-2.5 bg-orange-500 text-white rounded-lg font-semibold hover:bg-orange-600 transition-colors">
-                                    Try Demo
+                                    Sign Up
                                 </button>
                             </Link>
                         </div>
@@ -67,11 +72,11 @@ export default function HomePage() {
                                 Order food from your
                                 <span className="text-orange-500"> favorite restaurants</span>
                             </h1>
-                            
+
                             <p className="text-xl text-gray-600 mb-8">
                                 QR-based ordering system with real-time kitchen sync. Increase sales by 40% with our smart platform.
                             </p>
-                            
+
                             <div className="flex flex-col sm:flex-row gap-4 mb-8">
                                 <Link to="/menu">
                                     <button className="px-8 py-4 bg-orange-500 text-white rounded-xl font-bold text-lg hover:bg-orange-600 transition-colors flex items-center justify-center gap-2 shadow-lg shadow-orange-500/30">
@@ -164,9 +169,9 @@ export default function HomePage() {
                                         <div className="bg-white border-2 border-gray-100 rounded-2xl overflow-hidden hover:shadow-2xl hover:border-orange-200 transition-all cursor-pointer group">
                                             {/* Restaurant Image Header */}
                                             <div className="relative h-48 overflow-hidden">
-                                                <div 
+                                                <div
                                                     className="absolute inset-0 bg-gradient-to-br from-orange-400 to-red-500 opacity-90 group-hover:scale-110 transition-transform duration-500"
-                                                    style={{ 
+                                                    style={{
                                                         backgroundColor: restaurant.themePrimary || '#f97316',
                                                         backgroundImage: 'url("data:image/svg+xml,%3Csvg width="60" height="60" viewBox="0 0 60 60" xmlns="http://www.w3.org/2000/svg"%3E%3Cg fill="none" fill-rule="evenodd"%3E%3Cg fill="%23ffffff" fill-opacity="0.1"%3E%3Cpath d="M36 34v-4h-2v4h-4v2h4v4h2v-4h4v-2h-4zm0-30V0h-2v4h-4v2h4v4h2V6h4V4h-4zM6 34v-4H4v4H0v2h4v4h2v-4h4v-2H6zM6 4V0H4v4H0v2h4v4h2V6h4V4H6z"/%3E%3C/g%3E%3C/g%3E%3C/svg%3E")'
                                                     }}
@@ -181,15 +186,15 @@ export default function HomePage() {
                                                     <span className="font-bold text-gray-900">{restaurant.rating || 4.5}</span>
                                                 </div>
                                             </div>
-                                            
+
                                             {/* Restaurant Info */}
                                             <div className="p-6">
                                                 <h3 className="text-xl font-bold text-gray-900 mb-2 group-hover:text-orange-600 transition-colors">
                                                     {restaurant.name}
                                                 </h3>
-                                                
+
                                                 <p className="text-gray-600 mb-4">{restaurant.cuisine || 'International'} Cuisine</p>
-                                                
+
                                                 <div className="flex items-center justify-between">
                                                     <div className="flex items-center gap-1 text-sm text-gray-600">
                                                         <Clock size={16} />

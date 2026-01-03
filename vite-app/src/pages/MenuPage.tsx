@@ -1,7 +1,7 @@
 import { useState, useEffect } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
-import { useNavigate, useParams } from 'react-router-dom'
-import { Search, ShoppingCart, X, MapPin, Star, Clock } from 'lucide-react'
+import { useNavigate, useParams, useLocation } from 'react-router-dom'
+import { Search, X, MapPin, Star, Clock, Receipt, CreditCard, ClipboardList } from 'lucide-react'
 import { formatCurrency } from '../lib/utils'
 import { getSpiceEmoji } from '../lib/foodEmojis'
 import toast, { Toaster } from 'react-hot-toast'
@@ -41,6 +41,7 @@ interface Restaurant {
 
 export default function MenuPage() {
     const navigate = useNavigate()
+    const location = useLocation()
     const { restaurantSlug } = useParams<{ restaurantSlug?: string }>()
     const [restaurant, setRestaurant] = useState<Restaurant | null>(null)
     const [loading, setLoading] = useState(true)
@@ -49,12 +50,20 @@ export default function MenuPage() {
     const [isCartOpen, setIsCartOpen] = useState(false)
     const [activeCategory, setActiveCategory] = useState<string>('')
     const [placingOrder, setPlacingOrder] = useState(false)
+    const [activeSession, setActiveSession] = useState<any>(null)
+    const [sessionOrders, setSessionOrders] = useState<any[]>([])
+    const [isBillOpen, setIsBillOpen] = useState(false)
+    const [payingBill, setPayingBill] = useState(false)
+    const [isProgressOpen, setIsProgressOpen] = useState(false)
 
+    // Get table number from URL
+    const query = new URLSearchParams(location.search)
+    const tableNumber = parseInt(query.get('table') || '1')
+
+    // Fetch restaurant data
     useEffect(() => {
-        // Use slug from URL or default to bella-italia
         const slug = restaurantSlug || 'bella-italia'
-        
-        // Fetch restaurant data from API
+
         fetch(`http://localhost:5001/api/restaurants/${slug}`)
             .then(res => res.json())
             .then(data => {
@@ -70,11 +79,34 @@ export default function MenuPage() {
             })
     }, [restaurantSlug])
 
+    // Fetch active session for live bill
+    useEffect(() => {
+        if (!restaurant) return
+
+        const fetchSession = async () => {
+            try {
+                const res = await fetch(
+                    `http://localhost:5001/api/sessions/active?restaurantId=${restaurant.id}&tableNumber=${tableNumber}`
+                )
+                const data = await res.json()
+                setActiveSession(data.session)
+                setSessionOrders(data.orders || [])
+            } catch (error) {
+                console.error('Failed to fetch session:', error)
+            }
+        }
+
+        fetchSession()
+        // Poll every 5 seconds for updates
+        const interval = setInterval(fetchSession, 5000)
+        return () => clearInterval(interval)
+    }, [restaurant, tableNumber])
+
     // Track active category on scroll
     useEffect(() => {
         const handleScroll = () => {
             if (!restaurant) return
-            
+
             const categoryElements = restaurant.categories.map(cat => ({
                 id: cat.id,
                 element: document.getElementById(`category-${cat.id}`)
@@ -119,7 +151,7 @@ export default function MenuPage() {
     const handleAddToCart = (item: any) => {
         const newCart = new Map(cart)
         const existingItem = newCart.get(item.id)
-        
+
         if (existingItem) {
             newCart.set(item.id, { ...existingItem, quantity: existingItem.quantity + 1 })
         } else {
@@ -171,7 +203,7 @@ export default function MenuPage() {
                 },
                 body: JSON.stringify({
                     restaurantId: restaurant.id,
-                    tableNumber: 1,
+                    tableNumber: tableNumber,
                     items: orderItems
                 })
             })
@@ -180,7 +212,10 @@ export default function MenuPage() {
                 throw new Error('Failed to place order')
             }
 
-            const order = await response.json()
+            const { order, session } = await response.json()
+
+            // Update session state
+            setActiveSession(session)
 
             toast.success('Order placed successfully!', {
                 duration: 2000,
@@ -215,6 +250,55 @@ export default function MenuPage() {
         }
     }
 
+    const handlePayBill = async () => {
+        if (!activeSession) return
+
+        setPayingBill(true)
+
+        try {
+            const response = await fetch(`http://localhost:5001/api/sessions/${activeSession.id}/close`, {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                },
+                body: JSON.stringify({
+                    paymentMethod: 'cash'
+                })
+            })
+
+            if (!response.ok) {
+                throw new Error('Failed to close session')
+            }
+
+            toast.success('Bill paid! Thank you!', {
+                duration: 3000,
+                style: {
+                    background: '#10b981',
+                    color: '#fff',
+                    fontWeight: '600',
+                },
+            })
+
+            // Clear session state
+            setActiveSession(null)
+            setSessionOrders([])
+            setIsBillOpen(false)
+
+        } catch (error) {
+            console.error('Failed to pay bill:', error)
+            toast.error('Failed to process payment. Please try again.', {
+                duration: 3000,
+                style: {
+                    background: '#ef4444',
+                    color: '#fff',
+                    fontWeight: '600',
+                },
+            })
+        } finally {
+            setPayingBill(false)
+        }
+    }
+
     const totalItems = Array.from(cart.values()).reduce((sum, item) => sum + item.quantity, 0)
     const totalPrice = Array.from(cart.values()).reduce((sum, item) => sum + item.price * item.quantity, 0)
 
@@ -230,32 +314,48 @@ export default function MenuPage() {
         <>
             <Toaster position="top-center" />
             <div className="min-h-screen bg-white">
-                {/* Top Bar */}
+                {/* Top Bar - Mobile Optimized */}
                 <div className="bg-white border-b sticky top-0 z-40 shadow-sm">
-                    <div className="max-w-6xl mx-auto px-4 py-3">
-                        <div className="flex items-center justify-between">
-                            <div className="flex items-center gap-3">
-                                <div 
-                                    className="w-10 h-10 rounded-lg flex items-center justify-center text-white font-bold text-sm"
+                    <div className="max-w-6xl mx-auto px-3 sm:px-4 py-2.5 sm:py-3">
+                        <div className="flex items-center justify-between gap-2">
+                            {/* Left: Restaurant Info */}
+                            <div className="flex items-center gap-2 sm:gap-3 min-w-0 flex-1">
+                                <div
+                                    className="w-9 h-9 sm:w-10 sm:h-10 rounded-lg flex items-center justify-center text-white font-bold text-xs sm:text-sm flex-shrink-0"
                                     style={{ backgroundColor: restaurant.themePrimary || '#ef4444' }}
                                 >
                                     {restaurant.name.substring(0, 2).toUpperCase()}
                                 </div>
-                                <div>
-                                    <h1 className="text-lg font-bold text-gray-900">{restaurant.name}</h1>
+                                <div className="min-w-0 flex-1">
+                                    <h1 className="text-sm sm:text-lg font-bold text-gray-900 truncate">{restaurant.name}</h1>
                                     <p className="text-xs text-gray-500 flex items-center gap-1">
-                                        <MapPin size={12} />
-                                        Table 1
+                                        <MapPin size={10} className="sm:w-3 sm:h-3 flex-shrink-0" />
+                                        <span>Table {tableNumber}</span>
                                     </p>
                                 </div>
                             </div>
-                            <div className="flex items-center gap-2">
-                                <div className="flex items-center gap-1 text-sm">
+
+                            {/* Right: Buttons and Info */}
+                            <div className="flex items-center gap-1.5 sm:gap-3">
+                                {/* View Progress Button - Mobile optimized */}
+                                {sessionOrders.length > 0 && (
+                                    <button
+                                        onClick={() => setIsProgressOpen(true)}
+                                        className="flex items-center gap-1 sm:gap-2 px-2 sm:px-3 py-1.5 sm:py-2 bg-blue-600 text-white rounded-lg text-xs sm:text-sm font-semibold hover:bg-blue-700 transition-colors whitespace-nowrap"
+                                    >
+                                        <ClipboardList size={14} className="sm:w-4 sm:h-4" />
+                                        <span className="hidden xs:inline">Progress</span>
+                                        <span className="xs:hidden">📋</span>
+                                    </button>
+                                )}
+
+                                {/* Rating - Compact on mobile */}
+                                <div className="hidden sm:flex items-center gap-1 text-sm">
                                     <Star className="w-4 h-4 fill-green-600 text-green-600" />
                                     <span className="font-semibold text-gray-900">{restaurant.rating || 4.5}</span>
                                 </div>
-                                <div className="w-px h-4 bg-gray-300" />
-                                <div className="flex items-center gap-1 text-sm text-gray-600">
+                                <div className="hidden sm:block w-px h-4 bg-gray-300" />
+                                <div className="hidden sm:flex items-center gap-1 text-sm text-gray-600">
                                     <Clock size={14} />
                                     <span>{restaurant.deliveryTime || '30 mins'}</span>
                                 </div>
@@ -264,17 +364,17 @@ export default function MenuPage() {
                     </div>
                 </div>
 
-                {/* Search Bar */}
-                <div className="bg-gray-50 border-b sticky top-[73px] z-30">
-                    <div className="max-w-6xl mx-auto px-4 py-4">
+                {/* Search Bar - Mobile Optimized */}
+                <div className="bg-gray-50 border-b sticky top-[57px] sm:top-[65px] z-30">
+                    <div className="max-w-6xl mx-auto px-3 sm:px-4 py-3 sm:py-4">
                         <div className="relative">
-                            <Search className="absolute left-4 top-1/2 -translate-y-1/2 text-gray-400" size={18} />
+                            <Search className="absolute left-3 sm:left-4 top-1/2 -translate-y-1/2 text-gray-400" size={16} />
                             <input
                                 type="text"
                                 value={searchQuery}
                                 onChange={(e) => setSearchQuery(e.target.value)}
                                 placeholder="Search for dishes..."
-                                className="w-full pl-11 pr-4 py-3 bg-white border border-gray-200 rounded-lg focus:outline-none focus:border-orange-500 text-sm"
+                                className="w-full pl-9 sm:pl-11 pr-3 sm:pr-4 py-2.5 sm:py-3 bg-white border border-gray-200 rounded-lg focus:outline-none focus:border-orange-500 text-sm"
                             />
                         </div>
                     </div>
@@ -292,11 +392,10 @@ export default function MenuPage() {
                                         element?.scrollIntoView({ behavior: 'smooth', block: 'start' })
                                         setActiveCategory(category.id)
                                     }}
-                                    className={`text-sm font-medium whitespace-nowrap pb-2 border-b-2 transition-colors ${
-                                        activeCategory === category.id
-                                            ? 'text-orange-600 border-orange-600'
-                                            : 'text-gray-600 border-transparent hover:text-gray-900 hover:border-gray-300'
-                                    }`}
+                                    className={`text-sm font-medium whitespace-nowrap pb-2 border-b-2 transition-colors ${activeCategory === category.id
+                                        ? 'text-orange-600 border-orange-600'
+                                        : 'text-gray-600 border-transparent hover:text-gray-900 hover:border-gray-300'
+                                        }`}
                                 >
                                     {category.name}
                                 </button>
@@ -313,7 +412,7 @@ export default function MenuPage() {
                                 <h2 className="text-2xl font-bold text-gray-900 mb-1">{category.name}</h2>
                                 <div className="w-16 h-1 bg-orange-500 rounded-full"></div>
                             </div>
-                            
+
                             <div className="space-y-4">
                                 {category.menuItems.map((item, itemIndex) => {
                                     const cartItem = cart.get(item.id)
@@ -326,7 +425,7 @@ export default function MenuPage() {
                                         >
                                             <div className="flex-1 min-w-0">
                                                 <h3 className="font-semibold text-gray-900 text-base mb-1">{item.name}</h3>
-                                                
+
                                                 {/* Dietary Tags */}
                                                 <div className="flex items-center gap-1.5 mb-2">
                                                     {item.isVegetarian && (
@@ -350,9 +449,9 @@ export default function MenuPage() {
                                                         </span>
                                                     )}
                                                 </div>
-                                                
+
                                                 <p className="text-sm text-gray-500 mb-3">{item.description}</p>
-                                                
+
                                                 <div className="flex items-center justify-between">
                                                     <span className="text-base font-bold text-gray-900">
                                                         {formatCurrency(item.price)}
@@ -391,8 +490,8 @@ export default function MenuPage() {
 
                                             <div className="relative w-32 h-32 flex-shrink-0">
                                                 {item.imageUrl ? (
-                                                    <img 
-                                                        src={item.imageUrl} 
+                                                    <img
+                                                        src={item.imageUrl}
                                                         alt={item.name}
                                                         className="w-full h-full rounded-xl object-cover"
                                                     />
@@ -512,13 +611,245 @@ export default function MenuPage() {
                                         <span>Total</span>
                                         <span>{formatCurrency(totalPrice)}</span>
                                     </div>
-                                    <button 
+                                    <button
                                         onClick={handlePlaceOrder}
                                         disabled={placingOrder}
                                         className="w-full bg-green-600 text-white rounded-lg py-4 font-bold hover:bg-green-700 transition-colors disabled:bg-gray-400 disabled:cursor-not-allowed"
                                     >
                                         {placingOrder ? 'Placing Order...' : 'Place Order'}
                                     </button>
+                                </div>
+                            </motion.div>
+                        </>
+                    )}
+                </AnimatePresence>
+
+                {/* View Bill Button - Mobile Optimized - Shows when there's an active session */}
+                {activeSession && activeSession.totalAmount > 0 && (
+                    <div className="fixed bottom-20 sm:bottom-24 right-3 sm:right-4 z-40">
+                        <button
+                            onClick={() => setIsBillOpen(true)}
+                            className="bg-blue-600 text-white rounded-full p-3 sm:p-4 shadow-lg hover:bg-blue-700 transition-colors flex items-center gap-2"
+                        >
+                            <Receipt size={20} className="sm:w-6 sm:h-6" />
+                            <span className="font-bold text-sm sm:text-base hidden xs:inline">View Bill</span>
+                        </button>
+                    </div>
+                )}
+
+                {/* Bill Modal */}
+                <AnimatePresence>
+                    {isBillOpen && activeSession && (
+                        <>
+                            <motion.div
+                                className="fixed inset-0 bg-black/50 z-50"
+                                initial={{ opacity: 0 }}
+                                animate={{ opacity: 1 }}
+                                exit={{ opacity: 0 }}
+                                onClick={() => setIsBillOpen(false)}
+                            />
+                            <motion.div
+                                className="fixed inset-x-0 bottom-0 z-50 bg-white rounded-t-3xl max-h-[85vh] flex flex-col"
+                                initial={{ y: '100%' }}
+                                animate={{ y: 0 }}
+                                exit={{ y: '100%' }}
+                                transition={{ type: 'spring', damping: 30 }}
+                            >
+                                <div className="flex justify-center pt-3 pb-2">
+                                    <div className="w-12 h-1 bg-gray-300 rounded-full" />
+                                </div>
+
+                                <div className="px-6 py-4 border-b">
+                                    <div className="flex items-center justify-between">
+                                        <div>
+                                            <h2 className="text-2xl font-bold text-gray-900">Your Bill</h2>
+                                            <p className="text-sm text-gray-500">Table {tableNumber}</p>
+                                        </div>
+                                        <button
+                                            onClick={() => setIsBillOpen(false)}
+                                            className="w-8 h-8 rounded-full bg-gray-100 flex items-center justify-center"
+                                        >
+                                            <X size={18} />
+                                        </button>
+                                    </div>
+                                </div>
+
+                                <div className="flex-1 overflow-y-auto px-6 py-4">
+                                    <div className="space-y-6">
+                                        {sessionOrders.map((order, index) => (
+                                            <div key={order.id} className="border-b pb-4">
+                                                <div className="text-xs text-gray-500 mb-2">
+                                                    Order #{index + 1} • {new Date(order.createdAt).toLocaleTimeString()}
+                                                </div>
+                                                {order.items.map((item: any) => (
+                                                    <div key={item.id} className="flex justify-between items-start mb-2">
+                                                        <div className="flex-1">
+                                                            <div className="font-medium text-gray-900">
+                                                                {item.nameSnapshot}
+                                                                {item.quantity > 1 && (
+                                                                    <span className="text-gray-500 ml-2">× {item.quantity}</span>
+                                                                )}
+                                                            </div>
+                                                            {item.notes && (
+                                                                <div className="text-xs text-gray-500 italic">{item.notes}</div>
+                                                            )}
+                                                        </div>
+                                                        <div className="font-semibold text-gray-900">
+                                                            {formatCurrency(item.priceSnapshot * item.quantity)}
+                                                        </div>
+                                                    </div>
+                                                ))}
+                                            </div>
+                                        ))}
+                                    </div>
+                                </div>
+
+                                <div className="border-t px-6 py-4 space-y-4 bg-gray-50">
+                                    <div className="space-y-2">
+                                        <div className="flex items-center justify-between text-sm">
+                                            <span className="text-gray-600">Subtotal</span>
+                                            <span className="font-medium">{formatCurrency(activeSession.totalAmount)}</span>
+                                        </div>
+                                        <div className="flex items-center justify-between text-xl font-bold">
+                                            <span>Total</span>
+                                            <span className="text-green-600">{formatCurrency(activeSession.totalAmount)}</span>
+                                        </div>
+                                    </div>
+                                    <button
+                                        onClick={handlePayBill}
+                                        disabled={payingBill}
+                                        className="w-full bg-green-600 text-white rounded-lg py-4 font-bold hover:bg-green-700 transition-colors disabled:bg-gray-400 disabled:cursor-not-allowed flex items-center justify-center gap-2"
+                                    >
+                                        <CreditCard size={20} />
+                                        {payingBill ? 'Processing...' : 'Pay Bill'}
+                                    </button>
+                                </div>
+                            </motion.div>
+                        </>
+                    )}
+                </AnimatePresence>
+
+                {/* Order Progress Modal */}
+                <AnimatePresence>
+                    {isProgressOpen && sessionOrders.length > 0 && (
+                        <>
+                            <motion.div
+                                className="fixed inset-0 bg-black/50 z-50"
+                                initial={{ opacity: 0 }}
+                                animate={{ opacity: 1 }}
+                                exit={{ opacity: 0 }}
+                                onClick={() => setIsProgressOpen(false)}
+                            />
+                            <motion.div
+                                className="fixed inset-x-0 bottom-0 z-50 bg-white rounded-t-3xl max-h-[85vh] flex flex-col"
+                                initial={{ y: '100%' }}
+                                animate={{ y: 0 }}
+                                exit={{ y: '100%' }}
+                                transition={{ type: 'spring', damping: 30 }}
+                            >
+                                <div className="flex justify-center pt-3 pb-2">
+                                    <div className="w-12 h-1 bg-gray-300 rounded-full" />
+                                </div>
+
+                                <div className="px-6 py-4 border-b">
+                                    <div className="flex items-center justify-between">
+                                        <div>
+                                            <h2 className="text-2xl font-bold text-gray-900">Order Progress</h2>
+                                            <p className="text-sm text-gray-500">Table {tableNumber} • {sessionOrders.length} order{sessionOrders.length > 1 ? 's' : ''}</p>
+                                        </div>
+                                        <button
+                                            onClick={() => setIsProgressOpen(false)}
+                                            className="w-8 h-8 rounded-full bg-gray-100 flex items-center justify-center"
+                                        >
+                                            <X size={18} />
+                                        </button>
+                                    </div>
+                                </div>
+
+                                <div className="flex-1 overflow-y-auto px-6 py-4">
+                                    <div className="space-y-6">
+                                        {sessionOrders.map((order, index) => {
+                                            const statusConfig = {
+                                                received: { label: 'Order Received', color: 'bg-blue-100 text-blue-700', icon: '📝' },
+                                                cooking: { label: 'Cooking', color: 'bg-orange-100 text-orange-700', icon: '👨‍🍳' },
+                                                ready: { label: 'Ready to Serve', color: 'bg-green-100 text-green-700', icon: '✅' },
+                                                served: { label: 'Served', color: 'bg-gray-100 text-gray-700', icon: '🍽️' }
+                                            }
+                                            const status = statusConfig[order.status as keyof typeof statusConfig] || statusConfig.received
+
+                                            return (
+                                                <div key={order.id} className="border rounded-xl p-4 bg-gray-50">
+                                                    <div className="flex items-center justify-between mb-3">
+                                                        <div>
+                                                            <div className="text-sm font-semibold text-gray-900">
+                                                                Order #{index + 1}
+                                                            </div>
+                                                            <div className="text-xs text-gray-500">
+                                                                {new Date(order.createdAt).toLocaleTimeString()}
+                                                            </div>
+                                                        </div>
+                                                        <div className={`px-3 py-1.5 rounded-full text-xs font-bold flex items-center gap-1.5 ${status.color}`}>
+                                                            <span>{status.icon}</span>
+                                                            <span>{status.label}</span>
+                                                        </div>
+                                                    </div>
+
+                                                    {/* Progress Bar */}
+                                                    <div className="mb-4">
+                                                        <div className="flex justify-between mb-2">
+                                                            {['received', 'cooking', 'ready', 'served'].map((step, idx) => {
+                                                                const stepConfig = statusConfig[step as keyof typeof statusConfig]
+                                                                const isActive = ['received', 'cooking', 'ready', 'served'].indexOf(order.status) >= idx
+                                                                return (
+                                                                    <div key={step} className="flex flex-col items-center flex-1">
+                                                                        <div className={`w-8 h-8 rounded-full flex items-center justify-center text-lg ${isActive ? 'bg-green-500' : 'bg-gray-200'
+                                                                            }`}>
+                                                                            {isActive ? '✓' : stepConfig.icon}
+                                                                        </div>
+                                                                        <div className={`text-xs mt-1 text-center ${isActive ? 'text-gray-900 font-semibold' : 'text-gray-400'
+                                                                            }`}>
+                                                                            {step === 'received' ? 'Received' : step === 'cooking' ? 'Cooking' : step === 'ready' ? 'Ready' : 'Served'}
+                                                                        </div>
+                                                                    </div>
+                                                                )
+                                                            })}
+                                                        </div>
+                                                        <div className="relative h-1 bg-gray-200 rounded-full">
+                                                            <div
+                                                                className="absolute h-full bg-green-500 rounded-full transition-all duration-500"
+                                                                style={{
+                                                                    width: `${(['received', 'cooking', 'ready', 'served'].indexOf(order.status) + 1) * 25}%`
+                                                                }}
+                                                            />
+                                                        </div>
+                                                    </div>
+
+                                                    {/* Order Items */}
+                                                    <div className="space-y-2">
+                                                        {order.items.map((item: any) => (
+                                                            <div key={item.id} className="flex justify-between text-sm">
+                                                                <span className="text-gray-700">
+                                                                    {item.nameSnapshot}
+                                                                    {item.quantity > 1 && (
+                                                                        <span className="text-gray-500 ml-1">× {item.quantity}</span>
+                                                                    )}
+                                                                </span>
+                                                                <span className="font-medium text-gray-900">
+                                                                    {formatCurrency(item.priceSnapshot * item.quantity)}
+                                                                </span>
+                                                            </div>
+                                                        ))}
+                                                    </div>
+                                                </div>
+                                            )
+                                        })}
+                                    </div>
+                                </div>
+
+                                <div className="border-t px-6 py-4 bg-gray-50">
+                                    <p className="text-sm text-gray-600 text-center">
+                                        Orders update automatically in real-time
+                                    </p>
                                 </div>
                             </motion.div>
                         </>

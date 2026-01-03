@@ -9,8 +9,10 @@ datasource db {
 
 model User {
   id            String              @id @default(cuid())
-  clerkUserId   String              @unique
+  clerkUserId   String?             @unique  // Optional for future Clerk integration
+  name          String                       // Owner's full name
   email         String              @unique
+  passwordHash  String                       // Hashed password
   createdAt     DateTime            @default(now())
   updatedAt     DateTime            @updatedAt
   restaurants   RestaurantMember[]
@@ -20,8 +22,9 @@ model Restaurant {
   id                    String              @id @default(cuid())
   name                  String
   slug                  String              @unique
-  country               String              // USA, UK, India, etc.
-  currency              String              // USD, GBP, INR, etc.
+  location              String?             // Restaurant address/city
+  country               String              @default("USA")
+  currency              String              @default("USD")
   
   // Branding
   logoUrl               String?
@@ -52,6 +55,7 @@ model Restaurant {
   menuItems             MenuItem[]
   tables                Table[]
   orders                Order[]
+  sessions              Session[]           // Dining sessions
   
   @@index([slug])
   @@index([stripeCustomerId])
@@ -124,18 +128,44 @@ model Table {
   @@index([restaurantId])
 }
 
+// Dining Session - Groups all orders from one table visit
+model Session {
+  id            String      @id @default(cuid())
+  restaurantId  String
+  tableNumber   Int
+  status        String      @default("active")  // active, closed
+  
+  // Timestamps
+  startedAt     DateTime    @default(now())
+  closedAt      DateTime?
+  
+  // Financial
+  totalAmount   Float       @default(0)
+  paidAmount    Float       @default(0)
+  paymentMethod String?     // cash, card, etc.
+  
+  // Relations
+  restaurant    Restaurant  @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+  orders        Order[]
+  
+  @@index([restaurantId, tableNumber, status])
+}
+
 model Order {
   id                  String      @id @default(cuid())
   restaurantId        String
+  sessionId           String?     // Link to dining session
   tableNumberSnapshot Int
   status              String      @default("received") // received, cooking, ready, served
   createdAt           DateTime    @default(now())
   updatedAt           DateTime    @updatedAt
   
   restaurant          Restaurant  @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+  session             Session?    @relation(fields: [sessionId], references: [id], onDelete: SetNull)
   items               OrderItem[]
   
   @@index([restaurantId])
+  @@index([sessionId])
   @@index([status])
   @@index([createdAt])
 }
