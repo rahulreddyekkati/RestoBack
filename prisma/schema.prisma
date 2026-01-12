@@ -23,8 +23,8 @@ model Restaurant {
   name                  String
   slug                  String              @unique
   location              String?             // Restaurant address/city
-  country               String              @default("USA")
-  currency              String              @default("USD")
+  country               String              @default("IN")      // Changed to India
+  currency              String              @default("INR")     // Changed to INR
   
   // Branding
   logoUrl               String?
@@ -36,11 +36,17 @@ model Restaurant {
   deliveryTime          String?             @default("30 mins")
   
   // Subscription
-  stripeCustomerId      String?             @unique
-  stripeSubscriptionId  String?             @unique
-  subscriptionStatus    String              @default("inactive") // active, past_due, unpaid, canceled, incomplete, trialing
-  planTier              String              @default("free")     // free, basic, pro
-  currentPeriodEnd      DateTime?
+  subscriptionId        String?             @unique
+  subscriptionStatus    String              @default("pending") // pending, active, past_due, canceled, expired
+  subscriptionPlan      String?             // basic-monthly, pro-monthly, enterprise-monthly
+  subscriptionStartedAt DateTime?
+  subscriptionExpiresAt DateTime?
+  
+  // Payment Gateway Keys (encrypted)
+  razorpayKeyId         String?
+  razorpayKeySecret     String?             // Should be encrypted
+  stripePublishableKey  String?
+  stripeSecretKey       String?             // Should be encrypted
   
   // Kitchen Access
   kitchenPinHash        String?
@@ -56,9 +62,11 @@ model Restaurant {
   tables                Table[]
   orders                Order[]
   sessions              Session[]           // Dining sessions
+  subscriptions         Subscription[]
+  cashPaymentRequests   CashPaymentRequest[]
   
   @@index([slug])
-  @@index([stripeCustomerId])
+  @@index([subscriptionId])
 }
 
 model RestaurantMember {
@@ -183,4 +191,84 @@ model OrderItem {
   menuItem            MenuItem?   @relation(fields: [menuItemIdSnapshot], references: [id], onDelete: SetNull)
   
   @@index([orderId])
+}
+
+// Subscription tracking
+model Subscription {
+  id                String      @id @default(cuid())
+  restaurantId      String
+  userId            String
+  planId            String      // basic-monthly, pro-monthly, enterprise-monthly
+  status            String      @default("active") // active, canceled, expired
+  
+  // Pricing
+  amount            Float
+  currency          String      @default("INR")
+  couponCode        String?
+  discountAmount    Float       @default(0)
+  
+  // Payment
+  paymentId         String?
+  paymentProvider   String      @default("razorpay") // razorpay, stripe
+  
+  // Dates
+  startDate         DateTime    @default(now())
+  expiryDate        DateTime
+  canceledAt        DateTime?
+  
+  createdAt         DateTime    @default(now())
+  updatedAt         DateTime    @updatedAt
+  
+  restaurant        Restaurant  @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+  
+  @@index([restaurantId])
+  @@index([status])
+}
+
+// Cash payment requests (for admin notification)
+model CashPaymentRequest {
+  id            String      @id @default(cuid())
+  restaurantId  String
+  sessionId     String
+  tableNumber   Int
+  amount        Float
+  status        String      @default("pending") // pending, approved, completed
+  
+  // Notification
+  notifiedAt    DateTime?
+  approvedAt    DateTime?
+  approvedBy    String?     // Admin user ID
+  
+  createdAt     DateTime    @default(now())
+  updatedAt     DateTime    @updatedAt
+  
+  restaurant    Restaurant  @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+  
+  @@index([restaurantId, status])
+  @@index([sessionId])
+}
+
+// Coupon codes
+model Coupon {
+  id                String      @id @default(cuid())
+  code              String      @unique
+  discountPercent   Int         // 0-100
+  discountAmount    Float?      // Fixed amount discount
+  
+  // Validity
+  validFrom         DateTime    @default(now())
+  validUntil        DateTime?
+  maxUses           Int?
+  usedCount         Int         @default(0)
+  
+  // Restrictions
+  minAmount         Float?      // Minimum order amount
+  applicablePlans   String[]    // Empty = all plans
+  
+  isActive          Boolean     @default(true)
+  createdAt         DateTime    @default(now())
+  updatedAt         DateTime    @updatedAt
+  
+  @@index([code])
+  @@index([isActive])
 }

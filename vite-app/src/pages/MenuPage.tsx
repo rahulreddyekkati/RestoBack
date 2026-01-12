@@ -5,6 +5,17 @@ import { Search, X, MapPin, Star, Clock, Receipt, CreditCard, ClipboardList } fr
 import { formatCurrency } from '../lib/utils'
 import { getSpiceEmoji } from '../lib/foodEmojis'
 import toast, { Toaster } from 'react-hot-toast'
+import {
+    createPaymentIntent,
+    processStripeCardPayment,
+    processMockPayment,
+    closeSession,
+    getPaymentProvider
+} from '../lib/paymentUtils'
+import { detectLocation } from '../lib/locationUtils'
+import StripeCardElement from '../components/StripeCardElement'
+import RazorpayCheckout from '../components/RazorpayCheckout'
+import type { StripeCardElement as StripeCardElementType } from '@stripe/stripe-js'
 
 // Types
 interface MenuItem {
@@ -55,6 +66,14 @@ export default function MenuPage() {
     const [isBillOpen, setIsBillOpen] = useState(false)
     const [payingBill, setPayingBill] = useState(false)
     const [isProgressOpen, setIsProgressOpen] = useState(false)
+    const [showPaymentModal, setShowPaymentModal] = useState(false)
+    const [selectedPaymentMethod, setSelectedPaymentMethod] = useState<'card' | 'upi' | 'cash' | null>(null)
+    const [cardDetails, setCardDetails] = useState({ number: '', name: '', expiry: '', cvv: '' })
+    const [upiId, setUpiId] = useState('')
+    const [stripeCardElement, setStripeCardElement] = useState<StripeCardElementType | null>(null)
+    const [paymentProvider, setPaymentProvider] = useState<string>('mock')
+    const [razorpayOrderId, setRazorpayOrderId] = useState<string | null>(null)
+    const [showRazorpayCheckout, setShowRazorpayCheckout] = useState(false)
 
     // Get table number from URL
     const query = new URLSearchParams(location.search)
@@ -65,7 +84,12 @@ export default function MenuPage() {
         const slug = restaurantSlug || 'bella-italia'
 
         fetch(`http://localhost:5001/api/restaurants/${slug}`)
-            .then(res => res.json())
+            .then(res => {
+                if (!res.ok) {
+                    throw new Error(`Restaurant not found: ${res.status}`)
+                }
+                return res.json()
+            })
             .then(data => {
                 setRestaurant(data)
                 setLoading(false)
@@ -75,8 +99,18 @@ export default function MenuPage() {
             })
             .catch(err => {
                 console.error('Failed to fetch restaurant:', err)
+                setRestaurant(null)
                 setLoading(false)
             })
+        
+        // Get payment provider and detect location asynchronously
+        setPaymentProvider(getPaymentProvider())
+        
+        detectLocation().then(location => {
+            console.log('Location detected in MenuPage:', location)
+        }).catch(err => {
+            console.error('Failed to detect location:', err)
+        })
     }, [restaurantSlug])
 
     // Fetch active session for live bill
@@ -129,10 +163,10 @@ export default function MenuPage() {
 
     if (loading) {
         return (
-            <div className="min-h-screen bg-white flex items-center justify-center">
+            <div className="min-h-screen bg-gray-50 flex items-center justify-center">
                 <div className="text-center">
-                    <div className="text-4xl mb-4">🍽️</div>
-                    <p className="text-gray-600">Loading menu...</p>
+                    <div className="w-12 h-12 border-4 border-orange-500 border-t-transparent rounded-full animate-spin mx-auto mb-4" />
+                    <p className="text-gray-600 font-medium">Loading menu...</p>
                 </div>
             </div>
         )
@@ -140,9 +174,10 @@ export default function MenuPage() {
 
     if (!restaurant) {
         return (
-            <div className="min-h-screen bg-white flex items-center justify-center">
+            <div className="min-h-screen bg-gray-50 flex items-center justify-center">
                 <div className="text-center">
-                    <p className="text-gray-600">Restaurant not found</p>
+                    <div className="text-4xl mb-4">🍽️</div>
+                    <p className="text-gray-600 font-medium">Restaurant not found</p>
                 </div>
             </div>
         )
@@ -251,26 +286,106 @@ export default function MenuPage() {
     }
 
     const handlePayBill = async () => {
-        if (!activeSession) return
+        if (!activeSession || !selectedPaymentMethod) return
 
         setPayingBill(true)
 
         try {
-            const response = await fetch(`http://localhost:5001/api/sessions/${activeSession.id}/close`, {
-                method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json',
-                },
-                body: JSON.stringify({
-                    paymentMethod: 'cash'
-                })
-            })
+            let paymentSuccess = false
 
-            if (!response.ok) {
-                throw new Error('Failed to close session')
+            // Handle cash payment
+            if (selectedPaymentMethod === 'cash') {
+                // Notify admin about cash payment request
+                try {
+                    await fetch('http://localhost:5001/api/cash-payments/request', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({
+                            restaurantId: restaurant?.id,
+                            sessionId: activeSession.id,
+                            tableNumber: tableNumber,
+                            amount: activeSession.totalAmount
+                        })
+                    })
+                    
+                    toast.success('Admin has been notified! Please proceed to counter.')
+                } catch (error) {
+                    console.error('Failed to notify admin:', error)
+                }
+                
+                const result = await processMockPayment('cash', activeSession.totalAmount)
+                paymentSuccess = result.success
+            }
+            // Handle card payment
+            else if (selectedPaymentMethod === 'card') {
+                if (paymentProvider === 'stripe' && stripeCardElement) {
+                    // Stripe card payment
+                    const intent = await createPaymentIntent(
+                        activeSession.totalAmount,
+                        'usd',
+                        activeSession.id,
+                        restaurant?.id || ''
+                    )
+
+                    const result = await processStripeCardPayment(
+                        intent.clientSecret!,
+                        stripeCardElement
+                    )
+
+                    paymentSuccess = result.success
+
+                    if (!paymentSuccess) {
+                        throw new Error(result.error || 'Payment failed')
+                    }
+                } else if (paymentProvider === 'razorpay') {
+                    // Razorpay card payment - create order and show checkout
+                    const intent = await createPaymentIntent(
+                        activeSession.totalAmount,
+                        'inr',
+                        activeSession.id,
+                        restaurant?.id || ''
+                    )
+
+                    setRazorpayOrderId(intent.orderId!)
+                    setShowRazorpayCheckout(true)
+                    setPayingBill(false)
+                    return // Exit here - payment will continue via Razorpay component callbacks
+                } else {
+                    // Mock card payment
+                    const result = await processMockPayment('card', activeSession.totalAmount)
+                    paymentSuccess = result.success
+                }
+            }
+            // Handle UPI payment
+            else if (selectedPaymentMethod === 'upi') {
+                if (paymentProvider === 'razorpay') {
+                    // Razorpay UPI payment - create order and show checkout
+                    const intent = await createPaymentIntent(
+                        activeSession.totalAmount,
+                        'inr',
+                        activeSession.id,
+                        restaurant?.id || ''
+                    )
+
+                    setRazorpayOrderId(intent.orderId!)
+                    setShowRazorpayCheckout(true)
+                    setPayingBill(false)
+                    return // Exit here - payment will continue via Razorpay component callbacks
+                } else {
+                    // Mock UPI payment
+                    const result = await processMockPayment('upi', activeSession.totalAmount)
+                    paymentSuccess = result.success
+                }
             }
 
-            toast.success('Bill paid! Thank you!', {
+            if (!paymentSuccess) {
+                throw new Error('Payment verification failed')
+            }
+
+            // Close the session
+            await closeSession(activeSession.id, selectedPaymentMethod)
+
+            toast.success('Payment successful! Thank you!', {
                 duration: 3000,
                 style: {
                     background: '#10b981',
@@ -283,10 +398,15 @@ export default function MenuPage() {
             setActiveSession(null)
             setSessionOrders([])
             setIsBillOpen(false)
+            setShowPaymentModal(false)
+            setSelectedPaymentMethod(null)
+            setCardDetails({ number: '', name: '', expiry: '', cvv: '' })
+            setUpiId('')
+            setStripeCardElement(null)
 
-        } catch (error) {
+        } catch (error: any) {
             console.error('Failed to pay bill:', error)
-            toast.error('Failed to process payment. Please try again.', {
+            toast.error(error.message || 'Payment failed. Please try again.', {
                 duration: 3000,
                 style: {
                     background: '#ef4444',
@@ -297,6 +417,66 @@ export default function MenuPage() {
         } finally {
             setPayingBill(false)
         }
+    }
+
+    const handleRazorpaySuccess = async (_paymentId: string) => {
+        try {
+            setShowRazorpayCheckout(false)
+            setPayingBill(true)
+
+            // Close the session
+            await closeSession(activeSession!.id, selectedPaymentMethod!)
+
+            toast.success('Payment successful! Thank you!', {
+                duration: 3000,
+                style: {
+                    background: '#10b981',
+                    color: '#fff',
+                    fontWeight: '600',
+                },
+            })
+
+            // Clear session state
+            setActiveSession(null)
+            setSessionOrders([])
+            setIsBillOpen(false)
+            setShowPaymentModal(false)
+            setSelectedPaymentMethod(null)
+            setUpiId('')
+            setRazorpayOrderId(null)
+
+        } catch (error: any) {
+            console.error('Failed to close session:', error)
+            toast.error('Payment succeeded but failed to close session. Please contact support.', {
+                duration: 5000,
+                style: {
+                    background: '#ef4444',
+                    color: '#fff',
+                    fontWeight: '600',
+                },
+            })
+        } finally {
+            setPayingBill(false)
+        }
+    }
+
+    const handleRazorpayError = (error: string) => {
+        setShowRazorpayCheckout(false)
+        setPayingBill(false)
+        toast.error(error, {
+            duration: 3000,
+            style: {
+                background: '#ef4444',
+                color: '#fff',
+                fontWeight: '600',
+            },
+        })
+    }
+
+    const handleRazorpayDismiss = () => {
+        setShowRazorpayCheckout(false)
+        setPayingBill(false)
+        setRazorpayOrderId(null)
     }
 
     const totalItems = Array.from(cart.values()).reduce((sum, item) => sum + item.quantity, 0)
@@ -313,45 +493,41 @@ export default function MenuPage() {
     return (
         <>
             <Toaster position="top-center" />
-            <div className="min-h-screen bg-white">
-                {/* Top Bar - Mobile Optimized */}
-                <div className="bg-white border-b sticky top-0 z-40 shadow-sm">
-                    <div className="max-w-6xl mx-auto px-3 sm:px-4 py-2.5 sm:py-3">
-                        <div className="flex items-center justify-between gap-2">
+            <div className="min-h-screen bg-gray-50">
+                {/* Top Bar - Professional Design */}
+                <div className="bg-white/80 backdrop-blur-md border-b border-gray-200 sticky top-0 z-40">
+                    <div className="max-w-6xl mx-auto px-4 sm:px-6 py-3 sm:py-4">
+                        <div className="flex items-center justify-between gap-3">
                             {/* Left: Restaurant Info */}
-                            <div className="flex items-center gap-2 sm:gap-3 min-w-0 flex-1">
-                                <div
-                                    className="w-9 h-9 sm:w-10 sm:h-10 rounded-lg flex items-center justify-center text-white font-bold text-xs sm:text-sm flex-shrink-0"
-                                    style={{ backgroundColor: restaurant.themePrimary || '#ef4444' }}
-                                >
+                            <div className="flex items-center gap-3 min-w-0 flex-1">
+                                <div className="w-10 h-10 bg-orange-500 rounded-lg flex items-center justify-center text-white font-bold text-sm flex-shrink-0">
                                     {restaurant.name.substring(0, 2).toUpperCase()}
                                 </div>
                                 <div className="min-w-0 flex-1">
-                                    <h1 className="text-sm sm:text-lg font-bold text-gray-900 truncate">{restaurant.name}</h1>
-                                    <p className="text-xs text-gray-500 flex items-center gap-1">
-                                        <MapPin size={10} className="sm:w-3 sm:h-3 flex-shrink-0" />
+                                    <h1 className="text-base sm:text-lg font-semibold text-gray-900 truncate">{restaurant.name}</h1>
+                                    <p className="text-xs text-gray-600 flex items-center gap-1">
+                                        <MapPin size={12} className="flex-shrink-0" />
                                         <span>Table {tableNumber}</span>
                                     </p>
                                 </div>
                             </div>
 
                             {/* Right: Buttons and Info */}
-                            <div className="flex items-center gap-1.5 sm:gap-3">
-                                {/* View Progress Button - Mobile optimized */}
+                            <div className="flex items-center gap-3">
+                                {/* View Progress Button */}
                                 {sessionOrders.length > 0 && (
                                     <button
                                         onClick={() => setIsProgressOpen(true)}
-                                        className="flex items-center gap-1 sm:gap-2 px-2 sm:px-3 py-1.5 sm:py-2 bg-blue-600 text-white rounded-lg text-xs sm:text-sm font-semibold hover:bg-blue-700 transition-colors whitespace-nowrap"
+                                        className="flex items-center gap-2 px-3 py-2 bg-orange-500 text-white rounded-lg text-sm font-medium hover:bg-orange-600 transition-colors"
                                     >
-                                        <ClipboardList size={14} className="sm:w-4 sm:h-4" />
-                                        <span className="hidden xs:inline">Progress</span>
-                                        <span className="xs:hidden">📋</span>
+                                        <ClipboardList size={16} />
+                                        <span className="hidden sm:inline">Progress</span>
                                     </button>
                                 )}
 
-                                {/* Rating - Compact on mobile */}
+                                {/* Rating */}
                                 <div className="hidden sm:flex items-center gap-1 text-sm">
-                                    <Star className="w-4 h-4 fill-green-600 text-green-600" />
+                                    <Star className="w-4 h-4 fill-orange-500 text-orange-500" />
                                     <span className="font-semibold text-gray-900">{restaurant.rating || 4.5}</span>
                                 </div>
                                 <div className="hidden sm:block w-px h-4 bg-gray-300" />
@@ -364,26 +540,26 @@ export default function MenuPage() {
                     </div>
                 </div>
 
-                {/* Search Bar - Mobile Optimized */}
-                <div className="bg-gray-50 border-b sticky top-[57px] sm:top-[65px] z-30">
-                    <div className="max-w-6xl mx-auto px-3 sm:px-4 py-3 sm:py-4">
+                {/* Search Bar */}
+                <div className="bg-white border-b sticky top-[65px] sm:top-[73px] z-30">
+                    <div className="max-w-6xl mx-auto px-4 sm:px-6 py-4">
                         <div className="relative">
-                            <Search className="absolute left-3 sm:left-4 top-1/2 -translate-y-1/2 text-gray-400" size={16} />
+                            <Search className="absolute left-4 top-1/2 -translate-y-1/2 text-gray-400" size={18} />
                             <input
                                 type="text"
                                 value={searchQuery}
                                 onChange={(e) => setSearchQuery(e.target.value)}
                                 placeholder="Search for dishes..."
-                                className="w-full pl-9 sm:pl-11 pr-3 sm:pr-4 py-2.5 sm:py-3 bg-white border border-gray-200 rounded-lg focus:outline-none focus:border-orange-500 text-sm"
+                                className="w-full pl-11 pr-4 py-3 bg-gray-50 border border-gray-200 rounded-lg focus:outline-none focus:border-orange-500 focus:bg-white text-sm transition-colors"
                             />
                         </div>
                     </div>
                 </div>
 
                 {/* Category Tabs */}
-                <div className="bg-white border-b sticky top-[145px] z-20">
-                    <div className="max-w-6xl mx-auto px-4">
-                        <div className="flex gap-6 overflow-x-auto scrollbar-hide py-3">
+                <div className="bg-white border-b sticky top-[129px] sm:top-[137px] z-20">
+                    <div className="max-w-6xl mx-auto px-4 sm:px-6">
+                        <div className="flex gap-8 overflow-x-auto scrollbar-hide py-4">
                             {restaurant.categories.map((category) => (
                                 <button
                                     key={category.id}
@@ -393,8 +569,8 @@ export default function MenuPage() {
                                         setActiveCategory(category.id)
                                     }}
                                     className={`text-sm font-medium whitespace-nowrap pb-2 border-b-2 transition-colors ${activeCategory === category.id
-                                        ? 'text-orange-600 border-orange-600'
-                                        : 'text-gray-600 border-transparent hover:text-gray-900 hover:border-gray-300'
+                                        ? 'text-orange-500 border-orange-500'
+                                        : 'text-gray-600 border-transparent hover:text-gray-900'
                                         }`}
                                 >
                                     {category.name}
@@ -405,55 +581,55 @@ export default function MenuPage() {
                 </div>
 
                 {/* Menu Items */}
-                <div className="max-w-6xl mx-auto px-4 py-6 pb-32">
-                    {filteredCategories.map((category, categoryIndex) => (
-                        <div key={category.id} id={`category-${category.id}`} className="mb-10">
-                            <div className="mb-5">
-                                <h2 className="text-2xl font-bold text-gray-900 mb-1">{category.name}</h2>
-                                <div className="w-16 h-1 bg-orange-500 rounded-full"></div>
+                <div className="max-w-6xl mx-auto px-4 sm:px-6 py-8 pb-32">
+                    {filteredCategories.map((category) => (
+                        <div key={category.id} id={`category-${category.id}`} className="mb-12">
+                            <div className="mb-6">
+                                <h2 className="text-2xl font-bold text-gray-900 mb-2">{category.name}</h2>
+                                <div className="w-12 h-1 bg-orange-500 rounded-full"></div>
                             </div>
 
-                            <div className="space-y-4">
-                                {category.menuItems.map((item, itemIndex) => {
+                            <div className="grid gap-4">
+                                {category.menuItems.map((item) => {
                                     const cartItem = cart.get(item.id)
                                     const quantity = cartItem?.quantity || 0
 
                                     return (
                                         <div
                                             key={item.id}
-                                            className="flex gap-4 bg-white border border-gray-100 rounded-xl p-4 hover:shadow-md transition-shadow"
+                                            className="flex gap-4 bg-white border border-gray-200 rounded-xl p-4 hover:shadow-md hover:border-orange-200 transition-all"
                                         >
                                             <div className="flex-1 min-w-0">
-                                                <h3 className="font-semibold text-gray-900 text-base mb-1">{item.name}</h3>
+                                                <h3 className="font-semibold text-gray-900 text-base mb-2">{item.name}</h3>
 
                                                 {/* Dietary Tags */}
-                                                <div className="flex items-center gap-1.5 mb-2">
+                                                <div className="flex items-center gap-2 mb-2">
                                                     {item.isVegetarian && (
-                                                        <span className="inline-flex items-center gap-0.5 px-2 py-0.5 bg-green-100 text-green-700 rounded text-xs font-medium">
+                                                        <span className="inline-flex items-center gap-1 px-2 py-0.5 bg-green-50 text-green-700 border border-green-200 rounded text-xs font-medium">
                                                             🌱 Veg
                                                         </span>
                                                     )}
                                                     {item.isVegan && (
-                                                        <span className="inline-flex items-center gap-0.5 px-2 py-0.5 bg-green-100 text-green-700 rounded text-xs font-medium">
+                                                        <span className="inline-flex items-center gap-1 px-2 py-0.5 bg-green-50 text-green-700 border border-green-200 rounded text-xs font-medium">
                                                             🌿 Vegan
                                                         </span>
                                                     )}
                                                     {item.isGlutenFree && (
-                                                        <span className="inline-flex items-center gap-0.5 px-2 py-0.5 bg-amber-100 text-amber-700 rounded text-xs font-medium">
+                                                        <span className="inline-flex items-center gap-1 px-2 py-0.5 bg-amber-50 text-amber-700 border border-amber-200 rounded text-xs font-medium">
                                                             🌾 GF
                                                         </span>
                                                     )}
                                                     {item.spiceLevel > 0 && (
-                                                        <span className="inline-flex items-center gap-0.5 px-2 py-0.5 bg-red-100 text-red-700 rounded text-xs font-medium">
+                                                        <span className="inline-flex items-center gap-1 px-2 py-0.5 bg-red-50 text-red-700 border border-red-200 rounded text-xs font-medium">
                                                             {getSpiceEmoji(item.spiceLevel)} Spicy
                                                         </span>
                                                     )}
                                                 </div>
 
-                                                <p className="text-sm text-gray-500 mb-3">{item.description}</p>
+                                                <p className="text-sm text-gray-600 mb-3 leading-relaxed">{item.description}</p>
 
                                                 <div className="flex items-center justify-between">
-                                                    <span className="text-base font-bold text-gray-900">
+                                                    <span className="text-lg font-bold text-gray-900">
                                                         {formatCurrency(item.price)}
                                                     </span>
 
@@ -461,24 +637,24 @@ export default function MenuPage() {
                                                         {quantity === 0 ? (
                                                             <button
                                                                 onClick={() => handleAddToCart(item)}
-                                                                className="px-8 py-2 bg-white border-2 border-green-600 text-green-600 rounded-lg font-bold text-sm hover:bg-green-50 transition-colors"
+                                                                className="px-6 py-2 bg-white border-2 border-orange-500 text-orange-500 rounded-lg font-semibold text-sm hover:bg-orange-50 transition-colors"
                                                             >
                                                                 ADD
                                                             </button>
                                                         ) : (
-                                                            <div className="flex items-center gap-3 bg-green-600 rounded-lg px-2 py-1.5">
+                                                            <div className="flex items-center gap-3 bg-orange-500 rounded-lg px-3 py-2">
                                                                 <button
                                                                     onClick={() => handleUpdateQuantity(item.id, -1)}
-                                                                    className="text-white font-bold text-lg w-6 h-6 flex items-center justify-center"
+                                                                    className="text-white font-bold text-lg w-6 h-6 flex items-center justify-center hover:scale-110 transition-transform"
                                                                 >
                                                                     −
                                                                 </button>
-                                                                <span className="text-white font-bold min-w-[20px] text-center">
+                                                                <span className="text-white font-bold min-w-[24px] text-center">
                                                                     {quantity}
                                                                 </span>
                                                                 <button
                                                                     onClick={() => handleUpdateQuantity(item.id, 1)}
-                                                                    className="text-white font-bold text-lg w-6 h-6 flex items-center justify-center"
+                                                                    className="text-white font-bold text-lg w-6 h-6 flex items-center justify-center hover:scale-110 transition-transform"
                                                                 >
                                                                     +
                                                                 </button>
@@ -488,7 +664,7 @@ export default function MenuPage() {
                                                 </div>
                                             </div>
 
-                                            <div className="relative w-32 h-32 flex-shrink-0">
+                                            <div className="relative w-28 h-28 sm:w-32 sm:h-32 flex-shrink-0">
                                                 {item.imageUrl ? (
                                                     <img
                                                         src={item.imageUrl}
@@ -496,8 +672,8 @@ export default function MenuPage() {
                                                         className="w-full h-full rounded-xl object-cover"
                                                     />
                                                 ) : (
-                                                    <div className="w-full h-full rounded-xl overflow-hidden bg-gradient-to-br from-orange-100 to-red-100 flex items-center justify-center">
-                                                        <div className="text-gray-400 text-sm font-medium">No Image</div>
+                                                    <div className="w-full h-full rounded-xl bg-gradient-to-br from-gray-100 to-gray-200 flex items-center justify-center">
+                                                        <div className="text-gray-400 text-xs font-medium">No Image</div>
                                                     </div>
                                                 )}
                                             </div>
@@ -511,19 +687,19 @@ export default function MenuPage() {
 
                 {/* Cart Button */}
                 {totalItems > 0 && (
-                    <div className="fixed bottom-0 left-0 right-0 z-50 bg-white border-t shadow-lg">
-                        <div className="max-w-6xl mx-auto px-4 py-3">
+                    <div className="fixed bottom-0 left-0 right-0 z-50 bg-white border-t border-gray-200 shadow-lg">
+                        <div className="max-w-6xl mx-auto px-4 sm:px-6 py-4">
                             <button
                                 onClick={() => setIsCartOpen(true)}
-                                className="w-full bg-green-600 text-white rounded-lg py-4 font-bold flex items-center justify-between px-6 hover:bg-green-700 transition-colors"
+                                className="w-full bg-orange-500 text-white rounded-lg py-4 font-semibold flex items-center justify-between px-6 hover:bg-orange-600 transition-colors"
                             >
                                 <div className="flex items-center gap-3">
-                                    <div className="bg-white/20 rounded px-2 py-1">
+                                    <div className="bg-white/20 rounded-lg px-2.5 py-1">
                                         <span className="text-sm font-bold">{totalItems}</span>
                                     </div>
                                     <span>View Cart</span>
                                 </div>
-                                <span className="text-lg">{formatCurrency(totalPrice)}</span>
+                                <span className="text-lg font-bold">{formatCurrency(totalPrice)}</span>
                             </button>
                         </div>
                     </div>
@@ -541,22 +717,22 @@ export default function MenuPage() {
                                 onClick={() => setIsCartOpen(false)}
                             />
                             <motion.div
-                                className="fixed inset-x-0 bottom-0 z-50 bg-white rounded-t-3xl max-h-[80vh] flex flex-col"
+                                className="fixed inset-x-0 bottom-0 z-50 bg-white rounded-t-3xl max-h-[80vh] flex flex-col shadow-2xl"
                                 initial={{ y: '100%' }}
                                 animate={{ y: 0 }}
                                 exit={{ y: '100%' }}
                                 transition={{ type: 'spring', damping: 30 }}
                             >
                                 <div className="flex justify-center pt-3 pb-2">
-                                    <div className="w-12 h-1 bg-gray-300 rounded-full" />
+                                    <div className="w-12 h-1.5 bg-gray-300 rounded-full" />
                                 </div>
 
-                                <div className="px-6 py-4 border-b">
+                                <div className="px-6 py-4 border-b border-gray-200">
                                     <div className="flex items-center justify-between">
                                         <h2 className="text-xl font-bold text-gray-900">Cart ({totalItems} items)</h2>
                                         <button
                                             onClick={() => setIsCartOpen(false)}
-                                            className="w-8 h-8 rounded-full bg-gray-100 flex items-center justify-center"
+                                            className="w-9 h-9 rounded-full bg-gray-100 flex items-center justify-center hover:bg-gray-200 transition-colors"
                                         >
                                             <X size={18} />
                                         </button>
@@ -567,8 +743,8 @@ export default function MenuPage() {
                                     <div className="space-y-4">
                                         {Array.from(cart.values()).map((item) => {
                                             return (
-                                                <div key={item.id} className="flex gap-3 items-start">
-                                                    <div className="w-16 h-16 rounded-lg overflow-hidden bg-gradient-to-br from-orange-100 to-red-100 flex-shrink-0 flex items-center justify-center">
+                                                <div key={item.id} className="flex gap-4 items-start">
+                                                    <div className="w-16 h-16 rounded-lg overflow-hidden bg-gradient-to-br from-gray-100 to-gray-200 flex-shrink-0 flex items-center justify-center">
                                                         {item.imageUrl ? (
                                                             <img src={item.imageUrl} alt={item.name} className="w-full h-full object-cover" />
                                                         ) : (
@@ -578,24 +754,24 @@ export default function MenuPage() {
 
                                                     <div className="flex-1 min-w-0">
                                                         <h3 className="font-semibold text-gray-900 text-sm mb-1">{item.name}</h3>
-                                                        <p className="text-sm font-bold text-gray-900">
+                                                        <p className="text-base font-bold text-gray-900">
                                                             {formatCurrency(item.price * item.quantity)}
                                                         </p>
                                                     </div>
 
-                                                    <div className="flex items-center gap-2 border border-gray-300 rounded px-2 py-1">
+                                                    <div className="flex items-center gap-2 border border-gray-300 rounded-lg px-2 py-1.5">
                                                         <button
                                                             onClick={() => handleUpdateQuantity(item.id, -1)}
-                                                            className="text-green-600 font-bold"
+                                                            className="text-orange-500 font-bold w-6 h-6 flex items-center justify-center hover:bg-orange-50 rounded transition-colors"
                                                         >
                                                             −
                                                         </button>
-                                                        <span className="font-semibold text-sm min-w-[20px] text-center">
+                                                        <span className="font-semibold text-sm min-w-[24px] text-center">
                                                             {item.quantity}
                                                         </span>
                                                         <button
                                                             onClick={() => handleUpdateQuantity(item.id, 1)}
-                                                            className="text-green-600 font-bold"
+                                                            className="text-orange-500 font-bold w-6 h-6 flex items-center justify-center hover:bg-orange-50 rounded transition-colors"
                                                         >
                                                             +
                                                         </button>
@@ -606,15 +782,15 @@ export default function MenuPage() {
                                     </div>
                                 </div>
 
-                                <div className="border-t px-6 py-4 space-y-4">
+                                <div className="border-t border-gray-200 px-6 py-4 space-y-4 bg-gray-50">
                                     <div className="flex items-center justify-between text-lg font-bold">
-                                        <span>Total</span>
-                                        <span>{formatCurrency(totalPrice)}</span>
+                                        <span className="text-gray-900">Total</span>
+                                        <span className="text-gray-900">{formatCurrency(totalPrice)}</span>
                                     </div>
                                     <button
                                         onClick={handlePlaceOrder}
                                         disabled={placingOrder}
-                                        className="w-full bg-green-600 text-white rounded-lg py-4 font-bold hover:bg-green-700 transition-colors disabled:bg-gray-400 disabled:cursor-not-allowed"
+                                        className="w-full bg-orange-500 text-white rounded-lg py-4 font-semibold hover:bg-orange-600 transition-colors disabled:bg-gray-400 disabled:cursor-not-allowed"
                                     >
                                         {placingOrder ? 'Placing Order...' : 'Place Order'}
                                     </button>
@@ -624,15 +800,15 @@ export default function MenuPage() {
                     )}
                 </AnimatePresence>
 
-                {/* View Bill Button - Mobile Optimized - Shows when there's an active session */}
+                {/* View Bill Button */}
                 {activeSession && activeSession.totalAmount > 0 && (
-                    <div className="fixed bottom-20 sm:bottom-24 right-3 sm:right-4 z-40">
+                    <div className="fixed bottom-24 right-4 z-40">
                         <button
                             onClick={() => setIsBillOpen(true)}
-                            className="bg-blue-600 text-white rounded-full p-3 sm:p-4 shadow-lg hover:bg-blue-700 transition-colors flex items-center gap-2"
+                            className="bg-orange-500 text-white rounded-full p-4 shadow-lg hover:bg-orange-600 transition-colors flex items-center gap-2"
                         >
-                            <Receipt size={20} className="sm:w-6 sm:h-6" />
-                            <span className="font-bold text-sm sm:text-base hidden xs:inline">View Bill</span>
+                            <Receipt size={20} />
+                            <span className="font-semibold text-sm hidden sm:inline">View Bill</span>
                         </button>
                     </div>
                 )}
@@ -649,25 +825,25 @@ export default function MenuPage() {
                                 onClick={() => setIsBillOpen(false)}
                             />
                             <motion.div
-                                className="fixed inset-x-0 bottom-0 z-50 bg-white rounded-t-3xl max-h-[85vh] flex flex-col"
+                                className="fixed inset-x-0 bottom-0 z-50 bg-white rounded-t-3xl max-h-[85vh] flex flex-col shadow-2xl"
                                 initial={{ y: '100%' }}
                                 animate={{ y: 0 }}
                                 exit={{ y: '100%' }}
                                 transition={{ type: 'spring', damping: 30 }}
                             >
                                 <div className="flex justify-center pt-3 pb-2">
-                                    <div className="w-12 h-1 bg-gray-300 rounded-full" />
+                                    <div className="w-12 h-1.5 bg-gray-300 rounded-full" />
                                 </div>
 
-                                <div className="px-6 py-4 border-b">
+                                <div className="px-6 py-4 border-b border-gray-200">
                                     <div className="flex items-center justify-between">
                                         <div>
                                             <h2 className="text-2xl font-bold text-gray-900">Your Bill</h2>
-                                            <p className="text-sm text-gray-500">Table {tableNumber}</p>
+                                            <p className="text-sm text-gray-600">Table {tableNumber}</p>
                                         </div>
                                         <button
                                             onClick={() => setIsBillOpen(false)}
-                                            className="w-8 h-8 rounded-full bg-gray-100 flex items-center justify-center"
+                                            className="w-9 h-9 rounded-full bg-gray-100 flex items-center justify-center hover:bg-gray-200 transition-colors"
                                         >
                                             <X size={18} />
                                         </button>
@@ -677,8 +853,8 @@ export default function MenuPage() {
                                 <div className="flex-1 overflow-y-auto px-6 py-4">
                                     <div className="space-y-6">
                                         {sessionOrders.map((order, index) => (
-                                            <div key={order.id} className="border-b pb-4">
-                                                <div className="text-xs text-gray-500 mb-2">
+                                            <div key={order.id} className="border-b border-gray-200 pb-4">
+                                                <div className="text-xs text-gray-600 mb-3 font-medium">
                                                     Order #{index + 1} • {new Date(order.createdAt).toLocaleTimeString()}
                                                 </div>
                                                 {order.items.map((item: any) => (
@@ -687,11 +863,11 @@ export default function MenuPage() {
                                                             <div className="font-medium text-gray-900">
                                                                 {item.nameSnapshot}
                                                                 {item.quantity > 1 && (
-                                                                    <span className="text-gray-500 ml-2">× {item.quantity}</span>
+                                                                    <span className="text-gray-600 ml-2">× {item.quantity}</span>
                                                                 )}
                                                             </div>
                                                             {item.notes && (
-                                                                <div className="text-xs text-gray-500 italic">{item.notes}</div>
+                                                                <div className="text-xs text-gray-500 italic mt-0.5">{item.notes}</div>
                                                             )}
                                                         </div>
                                                         <div className="font-semibold text-gray-900">
@@ -704,24 +880,24 @@ export default function MenuPage() {
                                     </div>
                                 </div>
 
-                                <div className="border-t px-6 py-4 space-y-4 bg-gray-50">
+                                <div className="border-t border-gray-200 px-6 py-4 space-y-4 bg-gray-50">
                                     <div className="space-y-2">
                                         <div className="flex items-center justify-between text-sm">
                                             <span className="text-gray-600">Subtotal</span>
-                                            <span className="font-medium">{formatCurrency(activeSession.totalAmount)}</span>
+                                            <span className="font-medium text-gray-900">{formatCurrency(activeSession.totalAmount)}</span>
                                         </div>
                                         <div className="flex items-center justify-between text-xl font-bold">
-                                            <span>Total</span>
-                                            <span className="text-green-600">{formatCurrency(activeSession.totalAmount)}</span>
+                                            <span className="text-gray-900">Total</span>
+                                            <span className="text-orange-500">{formatCurrency(activeSession.totalAmount)}</span>
                                         </div>
                                     </div>
                                     <button
-                                        onClick={handlePayBill}
+                                        onClick={() => setShowPaymentModal(true)}
                                         disabled={payingBill}
-                                        className="w-full bg-green-600 text-white rounded-lg py-4 font-bold hover:bg-green-700 transition-colors disabled:bg-gray-400 disabled:cursor-not-allowed flex items-center justify-center gap-2"
+                                        className="w-full bg-orange-500 text-white rounded-lg py-4 font-semibold hover:bg-orange-600 transition-colors disabled:bg-gray-400 disabled:cursor-not-allowed flex items-center justify-center gap-2"
                                     >
                                         <CreditCard size={20} />
-                                        {payingBill ? 'Processing...' : 'Pay Bill'}
+                                        Proceed to Payment
                                     </button>
                                 </div>
                             </motion.div>
@@ -741,25 +917,25 @@ export default function MenuPage() {
                                 onClick={() => setIsProgressOpen(false)}
                             />
                             <motion.div
-                                className="fixed inset-x-0 bottom-0 z-50 bg-white rounded-t-3xl max-h-[85vh] flex flex-col"
+                                className="fixed inset-x-0 bottom-0 z-50 bg-white rounded-t-3xl max-h-[85vh] flex flex-col shadow-2xl"
                                 initial={{ y: '100%' }}
                                 animate={{ y: 0 }}
                                 exit={{ y: '100%' }}
                                 transition={{ type: 'spring', damping: 30 }}
                             >
                                 <div className="flex justify-center pt-3 pb-2">
-                                    <div className="w-12 h-1 bg-gray-300 rounded-full" />
+                                    <div className="w-12 h-1.5 bg-gray-300 rounded-full" />
                                 </div>
 
-                                <div className="px-6 py-4 border-b">
+                                <div className="px-6 py-4 border-b border-gray-200">
                                     <div className="flex items-center justify-between">
                                         <div>
                                             <h2 className="text-2xl font-bold text-gray-900">Order Progress</h2>
-                                            <p className="text-sm text-gray-500">Table {tableNumber} • {sessionOrders.length} order{sessionOrders.length > 1 ? 's' : ''}</p>
+                                            <p className="text-sm text-gray-600">Table {tableNumber} • {sessionOrders.length} order{sessionOrders.length > 1 ? 's' : ''}</p>
                                         </div>
                                         <button
                                             onClick={() => setIsProgressOpen(false)}
-                                            className="w-8 h-8 rounded-full bg-gray-100 flex items-center justify-center"
+                                            className="w-9 h-9 rounded-full bg-gray-100 flex items-center justify-center hover:bg-gray-200 transition-colors"
                                         >
                                             <X size={18} />
                                         </button>
@@ -770,25 +946,25 @@ export default function MenuPage() {
                                     <div className="space-y-6">
                                         {sessionOrders.map((order, index) => {
                                             const statusConfig = {
-                                                received: { label: 'Order Received', color: 'bg-blue-100 text-blue-700', icon: '📝' },
-                                                cooking: { label: 'Cooking', color: 'bg-orange-100 text-orange-700', icon: '👨‍🍳' },
-                                                ready: { label: 'Ready to Serve', color: 'bg-green-100 text-green-700', icon: '✅' },
-                                                served: { label: 'Served', color: 'bg-gray-100 text-gray-700', icon: '🍽️' }
+                                                received: { label: 'Order Received', color: 'bg-blue-50 text-blue-700 border-blue-200', icon: '📝' },
+                                                cooking: { label: 'Cooking', color: 'bg-orange-50 text-orange-700 border-orange-200', icon: '👨‍🍳' },
+                                                ready: { label: 'Ready to Serve', color: 'bg-green-50 text-green-700 border-green-200', icon: '✅' },
+                                                served: { label: 'Served', color: 'bg-gray-50 text-gray-700 border-gray-200', icon: '🍽️' }
                                             }
                                             const status = statusConfig[order.status as keyof typeof statusConfig] || statusConfig.received
 
                                             return (
-                                                <div key={order.id} className="border rounded-xl p-4 bg-gray-50">
-                                                    <div className="flex items-center justify-between mb-3">
+                                                <div key={order.id} className="border border-gray-200 rounded-xl p-4 bg-white">
+                                                    <div className="flex items-center justify-between mb-4">
                                                         <div>
                                                             <div className="text-sm font-semibold text-gray-900">
                                                                 Order #{index + 1}
                                                             </div>
-                                                            <div className="text-xs text-gray-500">
+                                                            <div className="text-xs text-gray-600">
                                                                 {new Date(order.createdAt).toLocaleTimeString()}
                                                             </div>
                                                         </div>
-                                                        <div className={`px-3 py-1.5 rounded-full text-xs font-bold flex items-center gap-1.5 ${status.color}`}>
+                                                        <div className={`px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 border ${status.color}`}>
                                                             <span>{status.icon}</span>
                                                             <span>{status.label}</span>
                                                         </div>
@@ -796,17 +972,17 @@ export default function MenuPage() {
 
                                                     {/* Progress Bar */}
                                                     <div className="mb-4">
-                                                        <div className="flex justify-between mb-2">
+                                                        <div className="flex justify-between mb-3">
                                                             {['received', 'cooking', 'ready', 'served'].map((step, idx) => {
                                                                 const stepConfig = statusConfig[step as keyof typeof statusConfig]
                                                                 const isActive = ['received', 'cooking', 'ready', 'served'].indexOf(order.status) >= idx
                                                                 return (
                                                                     <div key={step} className="flex flex-col items-center flex-1">
-                                                                        <div className={`w-8 h-8 rounded-full flex items-center justify-center text-lg ${isActive ? 'bg-green-500' : 'bg-gray-200'
+                                                                        <div className={`w-9 h-9 rounded-full flex items-center justify-center text-base font-semibold border-2 transition-colors ${isActive ? 'bg-orange-500 border-orange-500 text-white' : 'bg-white border-gray-300 text-gray-400'
                                                                             }`}>
-                                                                            {isActive ? '✓' : stepConfig.icon}
+                                                                            {isActive && order.status !== step ? '✓' : stepConfig.icon}
                                                                         </div>
-                                                                        <div className={`text-xs mt-1 text-center ${isActive ? 'text-gray-900 font-semibold' : 'text-gray-400'
+                                                                        <div className={`text-xs mt-2 text-center font-medium ${isActive ? 'text-gray-900' : 'text-gray-400'
                                                                             }`}>
                                                                             {step === 'received' ? 'Received' : step === 'cooking' ? 'Cooking' : step === 'ready' ? 'Ready' : 'Served'}
                                                                         </div>
@@ -814,9 +990,9 @@ export default function MenuPage() {
                                                                 )
                                                             })}
                                                         </div>
-                                                        <div className="relative h-1 bg-gray-200 rounded-full">
+                                                        <div className="relative h-2 bg-gray-200 rounded-full">
                                                             <div
-                                                                className="absolute h-full bg-green-500 rounded-full transition-all duration-500"
+                                                                className="absolute h-full bg-orange-500 rounded-full transition-all duration-500"
                                                                 style={{
                                                                     width: `${(['received', 'cooking', 'ready', 'served'].indexOf(order.status) + 1) * 25}%`
                                                                 }}
@@ -825,7 +1001,7 @@ export default function MenuPage() {
                                                     </div>
 
                                                     {/* Order Items */}
-                                                    <div className="space-y-2">
+                                                    <div className="space-y-2 pt-3 border-t border-gray-200">
                                                         {order.items.map((item: any) => (
                                                             <div key={item.id} className="flex justify-between text-sm">
                                                                 <span className="text-gray-700">
@@ -834,7 +1010,7 @@ export default function MenuPage() {
                                                                         <span className="text-gray-500 ml-1">× {item.quantity}</span>
                                                                     )}
                                                                 </span>
-                                                                <span className="font-medium text-gray-900">
+                                                                <span className="font-semibold text-gray-900">
                                                                     {formatCurrency(item.priceSnapshot * item.quantity)}
                                                                 </span>
                                                             </div>
@@ -846,7 +1022,7 @@ export default function MenuPage() {
                                     </div>
                                 </div>
 
-                                <div className="border-t px-6 py-4 bg-gray-50">
+                                <div className="border-t border-gray-200 px-6 py-4 bg-gray-50">
                                     <p className="text-sm text-gray-600 text-center">
                                         Orders update automatically in real-time
                                     </p>
@@ -855,6 +1031,325 @@ export default function MenuPage() {
                         </>
                     )}
                 </AnimatePresence>
+
+                {/* Payment Gateway Modal */}
+                <AnimatePresence>
+                    {showPaymentModal && activeSession && (
+                        <>
+                            <motion.div
+                                className="fixed inset-0 bg-black/60 z-[60]"
+                                initial={{ opacity: 0 }}
+                                animate={{ opacity: 1 }}
+                                exit={{ opacity: 0 }}
+                                onClick={() => !payingBill && setShowPaymentModal(false)}
+                            />
+                            <motion.div
+                                className="fixed inset-x-0 bottom-0 z-[60] bg-white rounded-t-3xl max-h-[90vh] flex flex-col shadow-2xl"
+                                initial={{ y: '100%' }}
+                                animate={{ y: 0 }}
+                                exit={{ y: '100%' }}
+                                transition={{ type: 'spring', damping: 30 }}
+                            >
+                                <div className="flex justify-center pt-3 pb-2">
+                                    <div className="w-12 h-1.5 bg-gray-300 rounded-full" />
+                                </div>
+
+                                <div className="px-6 py-4 border-b border-gray-200">
+                                    <div className="flex items-center justify-between">
+                                        <div>
+                                            <h2 className="text-2xl font-bold text-gray-900">Payment</h2>
+                                            <p className="text-sm text-gray-600">Choose your payment method</p>
+                                        </div>
+                                        {!payingBill && (
+                                            <button
+                                                onClick={() => setShowPaymentModal(false)}
+                                                className="w-9 h-9 rounded-full bg-gray-100 flex items-center justify-center hover:bg-gray-200 transition-colors"
+                                            >
+                                                <X size={18} />
+                                            </button>
+                                        )}
+                                    </div>
+                                </div>
+
+                                <div className="flex-1 overflow-y-auto px-6 py-6">
+                                    {/* Amount Summary */}
+                                    <div className="bg-gradient-to-br from-orange-50 to-orange-100 rounded-xl p-4 mb-6 border border-orange-200">
+                                        <div className="text-sm text-gray-600 mb-1">Total Amount</div>
+                                        <div className="text-3xl font-bold text-gray-900">{formatCurrency(activeSession.totalAmount)}</div>
+                                    </div>
+
+                                    {/* Payment Methods */}
+                                    <div className="space-y-3 mb-6">
+                                        <h3 className="text-sm font-semibold text-gray-700 uppercase tracking-wide mb-3">Select Payment Method</h3>
+                                        
+                                        {/* Credit/Debit Card */}
+                                        <button
+                                            onClick={() => setSelectedPaymentMethod('card')}
+                                            disabled={payingBill}
+                                            className={`w-full p-4 rounded-xl border-2 transition-all text-left ${
+                                                selectedPaymentMethod === 'card'
+                                                    ? 'border-orange-500 bg-orange-50'
+                                                    : 'border-gray-200 bg-white hover:border-gray-300'
+                                            } ${payingBill ? 'opacity-50 cursor-not-allowed' : ''}`}
+                                        >
+                                            <div className="flex items-center gap-3">
+                                                <div className={`w-12 h-12 rounded-lg flex items-center justify-center ${
+                                                    selectedPaymentMethod === 'card' ? 'bg-orange-500' : 'bg-gray-100'
+                                                }`}>
+                                                    <CreditCard className={`w-6 h-6 ${
+                                                        selectedPaymentMethod === 'card' ? 'text-white' : 'text-gray-600'
+                                                    }`} />
+                                                </div>
+                                                <div className="flex-1">
+                                                    <div className="font-semibold text-gray-900">Credit / Debit Card</div>
+                                                    <div className="text-sm text-gray-600">Visa, Mastercard, Amex</div>
+                                                </div>
+                                                {selectedPaymentMethod === 'card' && (
+                                                    <div className="w-6 h-6 bg-orange-500 rounded-full flex items-center justify-center">
+                                                        <svg className="w-4 h-4 text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                                                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={3} d="M5 13l4 4L19 7" />
+                                                        </svg>
+                                                    </div>
+                                                )}
+                                            </div>
+                                        </button>
+
+                                        {/* UPI */}
+                                        <button
+                                            onClick={() => setSelectedPaymentMethod('upi')}
+                                            disabled={payingBill}
+                                            className={`w-full p-4 rounded-xl border-2 transition-all text-left ${
+                                                selectedPaymentMethod === 'upi'
+                                                    ? 'border-orange-500 bg-orange-50'
+                                                    : 'border-gray-200 bg-white hover:border-gray-300'
+                                            } ${payingBill ? 'opacity-50 cursor-not-allowed' : ''}`}
+                                        >
+                                            <div className="flex items-center gap-3">
+                                                <div className={`w-12 h-12 rounded-lg flex items-center justify-center ${
+                                                    selectedPaymentMethod === 'upi' ? 'bg-orange-500' : 'bg-gray-100'
+                                                }`}>
+                                                    <span className={`text-xl font-bold ${
+                                                        selectedPaymentMethod === 'upi' ? 'text-white' : 'text-gray-600'
+                                                    }`}>₹</span>
+                                                </div>
+                                                <div className="flex-1">
+                                                    <div className="font-semibold text-gray-900">UPI</div>
+                                                    <div className="text-sm text-gray-600">Google Pay, PhonePe, Paytm</div>
+                                                </div>
+                                                {selectedPaymentMethod === 'upi' && (
+                                                    <div className="w-6 h-6 bg-orange-500 rounded-full flex items-center justify-center">
+                                                        <svg className="w-4 h-4 text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                                                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={3} d="M5 13l4 4L19 7" />
+                                                        </svg>
+                                                    </div>
+                                                )}
+                                            </div>
+                                        </button>
+
+                                        {/* Cash */}
+                                        <button
+                                            onClick={() => setSelectedPaymentMethod('cash')}
+                                            disabled={payingBill}
+                                            className={`w-full p-4 rounded-xl border-2 transition-all text-left ${
+                                                selectedPaymentMethod === 'cash'
+                                                    ? 'border-orange-500 bg-orange-50'
+                                                    : 'border-gray-200 bg-white hover:border-gray-300'
+                                            } ${payingBill ? 'opacity-50 cursor-not-allowed' : ''}`}
+                                        >
+                                            <div className="flex items-center gap-3">
+                                                <div className={`w-12 h-12 rounded-lg flex items-center justify-center ${
+                                                    selectedPaymentMethod === 'cash' ? 'bg-orange-500' : 'bg-gray-100'
+                                                }`}>
+                                                    <span className={`text-2xl ${
+                                                        selectedPaymentMethod === 'cash' ? 'text-white' : 'text-gray-600'
+                                                    }`}>💵</span>
+                                                </div>
+                                                <div className="flex-1">
+                                                    <div className="font-semibold text-gray-900">Cash</div>
+                                                    <div className="text-sm text-gray-600">Pay at counter</div>
+                                                </div>
+                                                {selectedPaymentMethod === 'cash' && (
+                                                    <div className="w-6 h-6 bg-orange-500 rounded-full flex items-center justify-center">
+                                                        <svg className="w-4 h-4 text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                                                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={3} d="M5 13l4 4L19 7" />
+                                                        </svg>
+                                                    </div>
+                                                )}
+                                            </div>
+                                        </button>
+                                    </div>
+
+                                    {/* Card Details Form */}
+                                    {selectedPaymentMethod === 'card' && (
+                                        <motion.div
+                                            initial={{ opacity: 0, height: 0 }}
+                                            animate={{ opacity: 1, height: 'auto' }}
+                                            exit={{ opacity: 0, height: 0 }}
+                                            className="mb-6"
+                                        >
+                                            {paymentProvider === 'stripe' ? (
+                                                <StripeCardElement
+                                                    onReady={(element) => setStripeCardElement(element)}
+                                                    onError={(error) => {
+                                                        console.error('Stripe error:', error)
+                                                        toast.error(error, { duration: 3000 })
+                                                    }}
+                                                />
+                                            ) : (
+                                                <div className="space-y-4">
+                                                    <div>
+                                                        <label className="block text-sm font-medium text-gray-700 mb-2">Card Number</label>
+                                                        <input
+                                                            type="text"
+                                                            placeholder="1234 5678 9012 3456"
+                                                            value={cardDetails.number}
+                                                            onChange={(e) => setCardDetails({ ...cardDetails, number: e.target.value })}
+                                                            maxLength={19}
+                                                            disabled={payingBill}
+                                                            className="w-full px-4 py-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-orange-500 focus:border-transparent disabled:bg-gray-100"
+                                                        />
+                                                    </div>
+                                                    <div>
+                                                        <label className="block text-sm font-medium text-gray-700 mb-2">Cardholder Name</label>
+                                                        <input
+                                                            type="text"
+                                                            placeholder="John Doe"
+                                                            value={cardDetails.name}
+                                                            onChange={(e) => setCardDetails({ ...cardDetails, name: e.target.value })}
+                                                            disabled={payingBill}
+                                                            className="w-full px-4 py-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-orange-500 focus:border-transparent disabled:bg-gray-100"
+                                                        />
+                                                    </div>
+                                                    <div className="grid grid-cols-2 gap-4">
+                                                        <div>
+                                                            <label className="block text-sm font-medium text-gray-700 mb-2">Expiry Date</label>
+                                                            <input
+                                                                type="text"
+                                                                placeholder="MM/YY"
+                                                                value={cardDetails.expiry}
+                                                                onChange={(e) => setCardDetails({ ...cardDetails, expiry: e.target.value })}
+                                                                maxLength={5}
+                                                                disabled={payingBill}
+                                                                className="w-full px-4 py-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-orange-500 focus:border-transparent disabled:bg-gray-100"
+                                                            />
+                                                        </div>
+                                                        <div>
+                                                            <label className="block text-sm font-medium text-gray-700 mb-2">CVV</label>
+                                                            <input
+                                                                type="text"
+                                                                placeholder="123"
+                                                                value={cardDetails.cvv}
+                                                                onChange={(e) => setCardDetails({ ...cardDetails, cvv: e.target.value })}
+                                                                maxLength={3}
+                                                                disabled={payingBill}
+                                                                className="w-full px-4 py-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-orange-500 focus:border-transparent disabled:bg-gray-100"
+                                                            />
+                                                        </div>
+                                                    </div>
+                                                    <p className="text-xs text-gray-500">
+                                                        💳 Mock mode - No real payment will be processed
+                                                    </p>
+                                                </div>
+                                            )}
+                                        </motion.div>
+                                    )}
+
+                                    {/* UPI ID Form */}
+                                    {selectedPaymentMethod === 'upi' && (
+                                        <motion.div
+                                            initial={{ opacity: 0, height: 0 }}
+                                            animate={{ opacity: 1, height: 'auto' }}
+                                            exit={{ opacity: 0, height: 0 }}
+                                            className="mb-6"
+                                        >
+                                            {paymentProvider === 'razorpay' ? (
+                                                <div className="bg-blue-50 border border-blue-200 rounded-lg p-4">
+                                                    <div className="flex gap-3">
+                                                        <div className="text-blue-500 text-xl">💳</div>
+                                                        <div>
+                                                            <div className="font-medium text-blue-900 mb-1">Razorpay UPI Payment</div>
+                                                            <div className="text-sm text-blue-700">
+                                                                Click "Pay" to open Razorpay checkout. You can pay using any UPI app (Google Pay, PhonePe, Paytm, etc.)
+                                                            </div>
+                                                        </div>
+                                                    </div>
+                                                </div>
+                                            ) : (
+                                                <>
+                                                    <label className="block text-sm font-medium text-gray-700 mb-2">UPI ID</label>
+                                                    <input
+                                                        type="text"
+                                                        placeholder="yourname@upi"
+                                                        value={upiId}
+                                                        onChange={(e) => setUpiId(e.target.value)}
+                                                        disabled={payingBill}
+                                                        className="w-full px-4 py-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-orange-500 focus:border-transparent disabled:bg-gray-100"
+                                                    />
+                                                    <p className="text-xs text-gray-500 mt-2">
+                                                        💳 Mock mode - No real payment will be processed
+                                                    </p>
+                                                </>
+                                            )}
+                                        </motion.div>
+                                    )}
+
+                                    {/* Cash Instructions */}
+                                    {selectedPaymentMethod === 'cash' && (
+                                        <motion.div
+                                            initial={{ opacity: 0, height: 0 }}
+                                            animate={{ opacity: 1, height: 'auto' }}
+                                            exit={{ opacity: 0, height: 0 }}
+                                            className="bg-blue-50 border border-blue-200 rounded-lg p-4 mb-6"
+                                        >
+                                            <div className="flex gap-3">
+                                                <div className="text-blue-500 text-xl">ℹ️</div>
+                                                <div>
+                                                    <div className="font-medium text-blue-900 mb-1">Cash Payment</div>
+                                                    <div className="text-sm text-blue-700">Please proceed to the counter to complete your payment.</div>
+                                                </div>
+                                            </div>
+                                        </motion.div>
+                                    )}
+                                </div>
+
+                                <div className="border-t border-gray-200 px-6 py-4 bg-gray-50">
+                                    <button
+                                        onClick={handlePayBill}
+                                        disabled={!selectedPaymentMethod || payingBill}
+                                        className="w-full bg-orange-500 text-white rounded-lg py-4 font-semibold hover:bg-orange-600 transition-colors disabled:bg-gray-400 disabled:cursor-not-allowed flex items-center justify-center gap-2"
+                                    >
+                                        {payingBill ? (
+                                            <>
+                                                <div className="w-5 h-5 border-2 border-white border-t-transparent rounded-full animate-spin" />
+                                                Processing Payment...
+                                            </>
+                                        ) : (
+                                            <>
+                                                <CreditCard size={20} />
+                                                Pay {formatCurrency(activeSession.totalAmount)}
+                                            </>
+                                        )}
+                                    </button>
+                                    <p className="text-xs text-gray-500 text-center mt-3">
+                                        🔒 Your payment information is secure and encrypted
+                                    </p>
+                                </div>
+                            </motion.div>
+                        </>
+                    )}
+                </AnimatePresence>
+
+                {/* Razorpay Checkout */}
+                {showRazorpayCheckout && razorpayOrderId && activeSession && (
+                    <RazorpayCheckout
+                        orderId={razorpayOrderId}
+                        amount={activeSession.totalAmount}
+                        currency="INR"
+                        onSuccess={handleRazorpaySuccess}
+                        onError={handleRazorpayError}
+                        onDismiss={handleRazorpayDismiss}
+                    />
+                )}
             </div>
         </>
     )

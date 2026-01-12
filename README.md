@@ -1,108 +1,101 @@
-# RestaurantOS - Modern QR Code Restaurant Ordering Platform
+# RestaurantOS
 
-A comprehensive restaurant ordering platform with QR code table management, real-time kitchen dashboard, and admin panel for menu management.
+A modern QR code-based restaurant ordering platform with real-time kitchen management, subscription billing, and integrated payment processing.
 
-## 🚀 Features
+## Features
 
 ### Customer Experience
-- **QR Code Ordering**: Scan table QR codes to access the menu
-- **Browse Menu**: View items by category with dietary information
-- **Place Orders**: Add items to cart and place orders with table number
-- **Real-time Updates**: Get instant order confirmations
+- QR code table ordering system
+- Browse menu items organized by category
+- Multiple payment options (Razorpay, Stripe, Cash)
+- Location-based payment method selection
+- Real-time order status updates
 
 ### Kitchen Management
-- **Real-time Dashboard**: Live order updates via Socket.io
-- **Kanban Board**: Manage orders across 4 stages (New → Cooking → Ready → Served)
-- **Table Tracking**: See which table each order is from
-- **Status Updates**: Drag-and-drop or button-based order status changes
+- Live order dashboard with Socket.io
+- Kanban-style order management (New → Cooking → Ready → Served)
+- Table-based order tracking
+- Drag-and-drop status updates
 
 ### Admin Dashboard
-- **Menu Management**: Add, edit, delete menu items
-- **Availability Toggle**: Mark items in/out of stock instantly
-- **Category Management**: Organize menu with custom categories
-- **QR Code Generation**: 
-  - Bulk create QR codes for all tables
-  - Add individual tables as needed
-  - Download QR codes as PNG or ZIP
-  - Print and place on tables
+- Complete menu and category management
+- Real-time inventory availability toggle
+- Bulk QR code generation and download
+- Cash payment approval system with notifications
+- Payment gateway configuration (Razorpay/Stripe)
 
-## 🛠️ Tech Stack
+### Subscription System
+Three pricing tiers with monthly billing:
+- **Basic** (₹499/month): 10 tables, 500 orders/month
+- **Pro** (₹799/month): 30 tables, 2000 orders/month
+- **Enterprise** (₹1299/month): Unlimited tables and orders
+
+Coupon codes available: `LAUNCH50`, `WELCOME25`, `FIRSTMONTH`
+
+## Tech Stack
 
 - **Frontend**: React, TypeScript, Vite, Tailwind CSS, Framer Motion
 - **Backend**: Node.js, Express, Socket.io
 - **Database**: PostgreSQL with Prisma ORM
+- **Payments**: Razorpay (India), Stripe (International), Mock mode for testing
 - **QR Codes**: qrcode.react, jszip, file-saver
-- **Real-time**: Socket.io for live updates
 
-## 📋 Prerequisites
+## Prerequisites
 
-- Node.js (v18 or higher)
-- PostgreSQL (v14 or higher)
+- Node.js v18+
+- PostgreSQL v14+
 - npm or yarn
 
-## 🔧 Installation
+## Installation
 
-### 1. Clone the repository
+### 1. Clone and Install
 
 ```bash
 git clone https://github.com/rahulreddyekkati/menu.main.git
 cd menu.main
-```
-
-### 2. Install dependencies
-
-```bash
-# Install root dependencies
 npm install
-
-# Install frontend dependencies
-cd vite-app
-npm install
-cd ..
+cd vite-app && npm install && cd ..
 ```
 
-### 3. Set up environment variables
+### 2. Environment Configuration
 
-Create a `.env` file in the root directory:
-
-```bash
-cp .env.example .env
-```
-
-Update the `.env` file with your database credentials:
+Create `.env` in the root directory:
 
 ```env
 DATABASE_URL="postgresql://username:password@localhost:5432/restaurant_saas_db"
 NEXT_PUBLIC_APP_URL=http://localhost:3000
 KITCHEN_SESSION_SECRET=your_random_secret_key_min_32_chars
+
+# Optional - works in mock mode without these
+PAYMENT_PROVIDER=razorpay
+RAZORPAY_KEY_ID=your_razorpay_key_id
+RAZORPAY_KEY_SECRET=your_razorpay_key_secret
+STRIPE_PUBLISHABLE_KEY=your_stripe_publishable_key
+STRIPE_SECRET_KEY=your_stripe_secret_key
 ```
 
-Create a `.env` file in the `vite-app` directory:
-
-```bash
-cd vite-app
-cp .env.example .env
-```
-
-Update `vite-app/.env`:
+Create `vite-app/.env`:
 
 ```env
 VITE_API_URL=http://localhost:5001
+VITE_PAYMENT_PROVIDER=razorpay
+VITE_RAZORPAY_KEY_ID=your_razorpay_key_id
+VITE_STRIPE_PUBLISHABLE_KEY=your_stripe_publishable_key
 ```
 
-### 4. Set up the database
+**Note**: The application runs in mock payment mode by default. Add real API keys when ready for production.
+
+### 3. Database Setup
 
 ```bash
-# Push the database schema
-npm run db:push
-
-# Seed the database with sample data
+npx prisma migrate dev
+npx prisma generate
 npm run db:seed
 ```
 
-### 5. Run the application
+### 4. Start the Application
 
-Open two terminal windows:
+Open two terminals:
 
 **Terminal 1 - Backend:**
 ```bash
@@ -114,43 +107,106 @@ npm run backend
 npm run dev
 ```
 
-## 🌐 Access the Application
+## Access Points
 
-- **Customer Menu**: http://localhost:3000/menu/dragon-wok?table=1
-- **Kitchen Dashboard**: http://localhost:3000/kitchen/dragon-wok
-- **Admin Dashboard**: http://localhost:3000/admin/dragon-wok
-- **Backend API**: http://localhost:5001
+- Homepage: http://localhost:3000/
+- Signup: http://localhost:3000/signup
+- Subscription: http://localhost:3000/subscription
+- Customer Menu: http://localhost:3000/menu/dragon-wok?table=1
+- Kitchen Dashboard: http://localhost:3000/kitchen/dragon-wok
+- Admin Dashboard: http://localhost:3000/admin/dragon-wok
+- Backend API: http://localhost:5001
 
-## 📱 QR Code Setup
+## Getting Started
 
-1. Go to Admin Dashboard → QR Codes tab
-2. Enter the number of tables (1-100)
+### Restaurant Owner Workflow
+
+1. Sign up and create restaurant account
+2. Select subscription plan (Basic/Pro/Enterprise)
+3. Apply coupon code if available
+4. Complete payment via Razorpay
+5. Configure payment gateway keys in Settings
+6. Add menu categories and items
+7. Generate QR codes for tables
+8. Download and print QR codes
+
+### Customer Workflow
+
+1. Scan QR code at table
+2. Browse menu and add items to cart
+3. Proceed to checkout
+4. Select payment method (Online/Cash)
+5. Complete payment
+6. Track order status
+
+## Payment System
+
+### Supported Methods
+
+**India:**
+- UPI, Credit/Debit Cards, Wallets (via Razorpay)
+- Cash (with admin approval)
+
+**International:**
+- Credit/Debit Cards, Apple Pay (via Stripe)
+- Cash (with admin approval)
+
+### Payment Modes
+
+**Mock Mode** (Default)
+- No API keys required
+- Simulates successful payments
+- Ideal for development
+
+**Live Mode**
+- Add keys via Admin Dashboard or .env files
+- Real payment processing
+- Production ready
+
+### Cash Payment Flow
+
+1. Customer selects cash at checkout
+2. Admin receives real-time notification
+3. Admin approves order
+4. Kitchen prepares order
+5. Admin marks payment complete after receiving cash
+
+## QR Code Setup
+
+1. Navigate to Admin Dashboard → QR Codes
+2. Enter number of tables (1-100)
 3. Click "Create Tables & QR Codes"
-4. Download individual QR codes or all as ZIP
-5. Print and place QR codes on tables
+4. Download individual codes or bulk ZIP
+5. Print and place on tables
 
 Each QR code links to: `/menu/{restaurant-slug}?table={number}`
 
-## 🗄️ Database Schema
+## Database Schema
 
-- **Restaurant**: Restaurant information and settings
-- **MenuItem**: Menu items with pricing and dietary info
-- **Category**: Menu categories for organization
-- **Table**: Tables with QR codes
-- **Order**: Customer orders with status tracking
-- **OrderItem**: Individual items in orders
+### Core Models
+- Restaurant: Business info, settings, payment keys
+- MenuItem: Menu items with pricing and dietary info
+- Category: Menu organization
+- Table: QR code assignments
+- Order: Customer orders with status
+- OrderItem: Line items in orders
 
-## 📚 API Endpoints
+### Subscription Models
+- Subscription: Plan details and billing status
+- Coupon: Discount codes
+- CashPaymentRequest: Cash payment tracking
+
+## API Endpoints
 
 ### Restaurants
-- `GET /api/restaurants` - List all restaurants
-- `GET /api/restaurants/:slug` - Get restaurant details
+- `GET /api/restaurants` - List restaurants
+- `GET /api/restaurants/:slug` - Get details
 - `PATCH /api/restaurants/:slug` - Update restaurant
 
 ### Menu Items
-- `POST /api/restaurants/:slug/menu-items` - Create menu item
-- `PATCH /api/menu-items/:itemId` - Update menu item
-- `DELETE /api/menu-items/:itemId` - Delete menu item
+- `POST /api/restaurants/:slug/menu-items` - Create item
+- `PATCH /api/menu-items/:itemId` - Update item
+- `DELETE /api/menu-items/:itemId` - Delete item
 
 ### Categories
 - `POST /api/restaurants/:slug/categories` - Create category
@@ -158,46 +214,71 @@ Each QR code links to: `/menu/{restaurant-slug}?table={number}`
 - `DELETE /api/categories/:categoryId` - Delete category
 
 ### Tables
-- `GET /api/restaurants/:slug/tables` - Get all tables
-- `POST /api/restaurants/:slug/tables/bulk` - Create multiple tables
+- `GET /api/restaurants/:slug/tables` - List tables
+- `POST /api/restaurants/:slug/tables/bulk` - Bulk create
 - `POST /api/restaurants/:slug/tables` - Add single table
 
 ### Orders
-- `GET /api/restaurants/:slug/orders` - Get restaurant orders
+- `GET /api/restaurants/:slug/orders` - List orders
 - `POST /api/orders` - Create order
-- `PATCH /api/orders/:orderId/status` - Update order status
-- `GET /api/orders/:orderId` - Get order details
+- `PATCH /api/orders/:orderId/status` - Update status
+- `GET /api/orders/:orderId` - Get details
 
-## 🔐 Security Notes
+### Payments
+- `POST /api/payments/create-intent` - Initialize payment
+- `POST /api/payments/verify` - Verify payment
+- `POST /api/payments/webhook` - Webhook handler
 
-- Never commit `.env` files to Git
-- Use strong secrets for `KITCHEN_SESSION_SECRET`
-- Implement authentication before production deployment
-- Use HTTPS in production
+### Subscriptions
+- `POST /api/subscriptions/activate` - Activate plan
+- `GET /api/subscriptions/:restaurantId` - Get status
+- `POST /api/subscriptions/:restaurantId/cancel` - Cancel plan
+
+### Cash Payments
+- `POST /api/cash-payments/request` - Request cash payment
+- `POST /api/cash-payments/:id/approve` - Approve request
+- `POST /api/cash-payments/:id/complete` - Mark complete
+
+## Security
+
+- Never commit .env files
+- Use strong session secrets
+- Store payment keys securely in database
+- Enable HTTPS in production
 - Sanitize all user inputs
+- Validate webhook signatures
+- Implement rate limiting
 
-## 🚧 Future Enhancements
+## Roadmap
 
-- [ ] User authentication (Clerk integration)
-- [ ] Payment processing (Stripe)
-- [ ] Order analytics and reports
-- [ ] Multi-restaurant support
-- [ ] SMS/Email notifications
-- [ ] Table capacity management
-- [ ] Customer order history
+Completed:
+- Subscription system with tiered pricing
+- Razorpay and Stripe integration
+- Cash payment with admin notifications
+- Location-based payment methods
+- Coupon code system
 
-## 📄 License
+Planned:
+- Order analytics and reporting
+- Multi-restaurant chain support
+- SMS/Email notifications
+- Table capacity management
+- Customer order history
+- Loyalty program
+- Advanced analytics dashboard
+
+## License
 
 MIT License - see LICENSE file for details
 
-## 👨‍💻 Author
+## Author
 
 Rahul Reddy Ekkati
 
-## 🤝 Contributing
+## Contributing
 
-Contributions, issues, and feature requests are welcome!
+Contributions, issues, and feature requests are welcome.
 
 ---
 
-**Built with ❤️ for modern restaurants**
+Built for modern restaurants

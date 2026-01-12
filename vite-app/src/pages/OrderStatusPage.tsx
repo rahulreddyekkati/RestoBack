@@ -59,7 +59,11 @@ export default function OrderStatusPage() {
     const [loading, setLoading] = useState(true)
 
     useEffect(() => {
-        if (!orderId) return
+        // Check if orderId is valid (not the placeholder string)
+        if (!orderId || orderId === '{orderId}' || orderId.includes('{') || orderId.includes('}')) {
+            setLoading(false)
+            return
+        }
 
         // Fetch order data
         fetch(`http://localhost:5001/api/orders/${orderId}`)
@@ -77,10 +81,12 @@ export default function OrderStatusPage() {
         // This would connect to the Socket.io server and listen for order updates
         // For now, we'll poll every 5 seconds as a simple implementation
         const pollInterval = setInterval(() => {
-            fetch(`http://localhost:5001/api/orders/${orderId}`)
-                .then(res => res.json())
-                .then(data => setOrder(data))
-                .catch(err => console.error('Failed to poll order:', err))
+            if (orderId && orderId !== '{orderId}' && !orderId.includes('{')) {
+                fetch(`http://localhost:5001/api/orders/${orderId}`)
+                    .then(res => res.json())
+                    .then(data => setOrder(data))
+                    .catch(err => console.error('Failed to poll order:', err))
+            }
         }, 5000)
 
         return () => clearInterval(pollInterval)
@@ -111,6 +117,21 @@ export default function OrderStatusPage() {
         )
     }
 
+    // Add safety check for order.items
+    if (!order.items || !Array.isArray(order.items)) {
+        return (
+            <div className="min-h-screen bg-gray-50 flex items-center justify-center">
+                <div className="text-center">
+                    <div className="text-4xl mb-4">⚠️</div>
+                    <p className="text-gray-600 mb-4">Invalid order data</p>
+                    <Link to="/" className="text-orange-600 hover:text-orange-700 font-medium">
+                        Return to Home
+                    </Link>
+                </div>
+            </div>
+        )
+    }
+
     const currentStatus = STATUS_CONFIG[order.status as keyof typeof STATUS_CONFIG] || STATUS_CONFIG.received
     const StatusIcon = currentStatus.icon
     const totalPrice = order.items.reduce((sum, item) => sum + item.priceSnapshot * item.quantity, 0)
@@ -119,11 +140,11 @@ export default function OrderStatusPage() {
     const currentStepIndex = statusSteps.indexOf(order.status)
 
     return (
-        <div className="min-h-screen bg-gray-50">
+        <div className="min-h-screen bg-gradient-to-br from-gray-50 via-orange-50/20 to-gray-50">
             {/* Header */}
-            <div className="bg-white border-b">
+            <div className="bg-white/80 backdrop-blur-md border-b border-gray-200 sticky top-0 z-40">
                 <div className="max-w-2xl mx-auto px-4 py-4">
-                    <Link to={`/menu/${order.restaurant.slug}`} className="text-orange-600 hover:text-orange-700 text-sm font-medium">
+                    <Link to={`/menu/${order.restaurant.slug}`} className="text-orange-600 hover:text-orange-700 text-sm font-semibold transition-colors inline-flex items-center gap-1">
                         ← Back to Menu
                     </Link>
                 </div>
@@ -134,12 +155,23 @@ export default function OrderStatusPage() {
                 <motion.div
                     initial={{ opacity: 0, y: 20 }}
                     animate={{ opacity: 1, y: 0 }}
-                    className="bg-white rounded-2xl shadow-sm p-6 mb-6"
+                    transition={{ duration: 0.4 }}
+                    className="bg-white/80 backdrop-blur-sm rounded-2xl shadow-lg border border-gray-200 p-6 mb-6"
                 >
                     <div className="text-center mb-6">
-                        <div className={`w-20 h-20 mx-auto mb-4 rounded-full bg-${currentStatus.color}-100 flex items-center justify-center`}>
-                            <StatusIcon className={`w-10 h-10 text-${currentStatus.color}-600`} />
-                        </div>
+                        <motion.div
+                            initial={{ scale: 0.8, opacity: 0 }}
+                            animate={{ scale: 1, opacity: 1 }}
+                            transition={{ delay: 0.2, type: "spring", stiffness: 200 }}
+                            className={`w-20 h-20 mx-auto mb-4 rounded-2xl bg-gradient-to-br ${
+                                currentStatus.color === 'blue' ? 'from-blue-500 to-blue-600' :
+                                currentStatus.color === 'orange' ? 'from-orange-500 to-orange-600' :
+                                currentStatus.color === 'green' ? 'from-green-500 to-green-600' :
+                                'from-gray-500 to-gray-600'
+                            } flex items-center justify-center shadow-lg`}
+                        >
+                            <StatusIcon className="w-10 h-10 text-white" />
+                        </motion.div>
                         <h1 className="text-2xl font-bold text-gray-900 mb-2">{currentStatus.label}</h1>
                         <p className="text-gray-600">{currentStatus.description}</p>
                     </div>
@@ -197,8 +229,8 @@ export default function OrderStatusPage() {
                 <motion.div
                     initial={{ opacity: 0, y: 20 }}
                     animate={{ opacity: 1, y: 0 }}
-                    transition={{ delay: 0.1 }}
-                    className="bg-white rounded-2xl shadow-sm p-6 mb-6"
+                    transition={{ delay: 0.2, duration: 0.4 }}
+                    className="bg-white/80 backdrop-blur-sm rounded-2xl shadow-lg border border-gray-200 p-6 mb-6"
                 >
                     <h2 className="text-lg font-bold text-gray-900 mb-4">Order Items</h2>
                     <div className="space-y-4">
@@ -236,11 +268,16 @@ export default function OrderStatusPage() {
                     <motion.div
                         initial={{ opacity: 0, y: 20 }}
                         animate={{ opacity: 1, y: 0 }}
-                        transition={{ delay: 0.2 }}
-                        className="bg-orange-50 rounded-2xl p-6 text-center"
+                        transition={{ delay: 0.3, duration: 0.4 }}
+                        className="bg-gradient-to-br from-orange-50 to-orange-100/50 border border-orange-200 rounded-2xl p-6 text-center shadow-sm"
                     >
-                        <Clock className="w-8 h-8 text-orange-600 mx-auto mb-2" />
-                        <p className="text-sm text-gray-600">Estimated preparation time</p>
+                        <motion.div
+                            animate={{ rotate: [0, 10, -10, 0] }}
+                            transition={{ duration: 2, repeat: Infinity, repeatDelay: 3 }}
+                        >
+                            <Clock className="w-8 h-8 text-orange-600 mx-auto mb-2" />
+                        </motion.div>
+                        <p className="text-sm text-gray-600 font-medium">Estimated preparation time</p>
                         <p className="text-2xl font-bold text-gray-900">15-20 mins</p>
                     </motion.div>
                 )}

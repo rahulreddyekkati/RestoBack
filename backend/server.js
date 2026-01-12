@@ -7,6 +7,9 @@ const { PrismaPg } = require('@prisma/adapter-pg');
 const { Pool } = require('pg');
 const http = require('http');
 const { Server } = require('socket.io');
+const multer = require('multer');
+const path = require('path');
+const fs = require('fs');
 
 const app = express();
 const server = http.createServer(app);
@@ -31,12 +34,117 @@ const prisma = new PrismaClient({
   log: ['error', 'warn'],
 });
 
+// Configure multer for logo uploads
+const storage = multer.diskStorage({
+  destination: function (req, file, cb) {
+    const uploadDir = path.join(__dirname, '../public/uploads/logos');
+    if (!fs.existsSync(uploadDir)) {
+      fs.mkdirSync(uploadDir, { recursive: true });
+    }
+    cb(null, uploadDir);
+  },
+  filename: function (req, file, cb) {
+    const uniqueSuffix = Date.now() + '-' + Math.round(Math.random() * 1E9);
+    cb(null, 'logo-' + uniqueSuffix + path.extname(file.originalname));
+  }
+});
+
+const upload = multer({
+  storage: storage,
+  limits: {
+    fileSize: 5 * 1024 * 1024 // 5MB limit
+  },
+  fileFilter: function (req, file, cb) {
+    const allowedTypes = /jpeg|jpg|png|gif|webp/;
+    const extname = allowedTypes.test(path.extname(file.originalname).toLowerCase());
+    const mimetype = allowedTypes.test(file.mimetype);
+    
+    if (mimetype && extname) {
+      return cb(null, true);
+    } else {
+      cb(new Error('Only image files are allowed (jpeg, jpg, png, gif, webp)'));
+    }
+  }
+});
+
 app.use(cors());
 app.use(express.json());
+// Serve uploaded files
+app.use('/uploads', express.static(path.join(__dirname, '../public/uploads')));
+
+// Add prisma and io to app.locals for route access
+app.locals.prisma = prisma;
+app.locals.io = io;
+
+// Import route modules
+const subscriptionRoutes = require('./routes/subscriptions');
+const cashPaymentRoutes = require('./routes/cashPayments');
+
+// Use routes
+app.use('/api/subscriptions', subscriptionRoutes);
+app.use('/api/cash-payments', cashPaymentRoutes);
 
 // Health check
 app.get('/api/health', (req, res) => {
   res.json({ status: 'ok', message: 'Backend API is running' });
+});
+
+// Location detection endpoint (proxy to avoid ad-blocker issues)
+app.get('/api/detect-location', async (req, res) => {
+  try {
+    // Try to get IP from request
+    const clientIp = req.headers['x-forwarded-for'] || req.socket.remoteAddress;
+    
+    // For localhost, use a public IP geolocation service
+    const response = await fetch('https://ipapi.co/json/');
+    
+    if (!response.ok) {
+      throw new Error('Geolocation API failed');
+    }
+
+    const data = await response.json();
+    const countryCode = data.country_code;
+
+    console.log('🌍 Location detected via backend:', countryCode, data.country_name);
+
+    // Map country to currency and payment methods
+    let locationInfo;
+
+    if (countryCode === 'IN') {
+      locationInfo = {
+        country: 'IN',
+        currency: 'INR',
+        currencySymbol: '₹',
+        paymentMethods: ['upi', 'card', 'cash']
+      };
+    } else if (countryCode === 'US' || countryCode === 'CA') {
+      locationInfo = {
+        country: countryCode,
+        currency: 'USD',
+        currencySymbol: '$',
+        paymentMethods: ['apple-pay', 'card', 'cash']
+      };
+    } else {
+      locationInfo = {
+        country: countryCode,
+        currency: 'USD',
+        currencySymbol: '$',
+        paymentMethods: ['card', 'cash']
+      };
+    }
+
+    res.json(locationInfo);
+  } catch (error) {
+    console.error('Location detection error:', error);
+    
+    // Fallback to India
+    res.json({
+      country: 'IN',
+      currency: 'INR',
+      currencySymbol: '₹',
+      paymentMethods: ['upi', 'card', 'cash']
+    });
+  }
 });
 
 // Get all restaurants
@@ -70,19 +178,25 @@ app.get('/api/restaurants', async (req, res) => {
 app.get('/api/restaurants/:slug', async (req, res) => {
   try {
     const { slug } = req.params;
+    const { includeUnavailable } = req.query;
+    
+    // For admin panel, include all items. For menu page, only show available items
+    const menuItemsFilter = includeUnavailable === 'true' ? {} : { isAvailable: true };
+    
     const restaurant = await prisma.restaurant.findUnique({
       where: { slug },
       include: {
         categories: {
           include: {
             menuItems: {
-              where: { isAvailable: true },
+              where: menuItemsFilter,
               orderBy: { name: 'asc' }
             }
           },
           orderBy: { sortOrder: 'asc' }
         },
         menuItems: {
+          where: menuItemsFilter,
           include: {
             category: true
           },
@@ -167,11 +281,14 @@ app.post('/api/auth/signup', async (req, res) => {
           name: restaurantName,
           slug,
           location: location || null,
+          country: 'IN',
+          currency: 'INR',
           kitchenPinHash,
           emoji: '🍽️',
           cuisine: 'International',
           rating: 4.5,
-          deliveryTime: '30 mins'
+          deliveryTime: '30 mins',
+          subscriptionStatus: 'pending'
         }
       });
 
@@ -576,6 +693,37 @@ app.get('/api/sessions/:sessionId', async (req, res) => {
 
 // ===== ANALYTICS ENDPOINTS =====
 
+// Get payment history for restaurant
+app.get('/api/restaurants/:slug/payments', async (req, res) => {
+  try {
+    const { slug } = req.params;
+
+    const restaurant = await prisma.restaurant.findUnique({
+      where: { slug }
+    });
+
+    if (!restaurant) {
+      return res.status(404).json({ error: 'Restaurant not found' });
+    }
+
+    // Get all closed sessions (completed payments)
+    const sessions = await prisma.session.findMany({
+      where: {
+        restaurantId: restaurant.id,
+        status: 'closed'
+      },
+      orderBy: {
+        closedAt: 'desc'
+      }
+    });
+
+    res.json(sessions);
+  } catch (error) {
+    console.error('Error fetching payments:', error);
+    res.status(500).json({ error: 'Failed to fetch payments' });
+  }
+});
+
 // Get analytics data for restaurant
 app.get('/api/restaurants/:slug/analytics', async (req, res) => {
   try {
@@ -870,6 +1018,78 @@ app.patch('/api/restaurants/:slug', async (req, res) => {
   }
 });
 
+// Upload restaurant logo
+app.post('/api/restaurants/:slug/upload-logo', upload.single('logo'), async (req, res) => {
+  try {
+    const { slug } = req.params;
+
+    if (!req.file) {
+      return res.status(400).json({ error: 'No file uploaded' });
+    }
+
+    // Generate URL for the uploaded file
+    const logoUrl = `/uploads/logos/${req.file.filename}`;
+
+    // Update restaurant with new logo URL
+    const restaurant = await prisma.restaurant.update({
+      where: { slug },
+      data: { logoUrl }
+    });
+
+    console.log(`✅ Logo uploaded for ${restaurant.name}: ${logoUrl}`);
+
+    res.json({
+      success: true,
+      logoUrl,
+      message: 'Logo uploaded successfully'
+    });
+  } catch (error) {
+    console.error('Error uploading logo:', error);
+    // Delete uploaded file if database update fails
+    if (req.file) {
+      fs.unlinkSync(req.file.path);
+    }
+    res.status(500).json({ error: 'Failed to upload logo' });
+  }
+});
+
+// Delete restaurant logo
+app.delete('/api/restaurants/:slug/logo', async (req, res) => {
+  try {
+    const { slug } = req.params;
+
+    const restaurant = await prisma.restaurant.findUnique({
+      where: { slug }
+    });
+
+    if (!restaurant) {
+      return res.status(404).json({ error: 'Restaurant not found' });
+    }
+
+    // Delete old logo file if exists
+    if (restaurant.logoUrl) {
+      const oldLogoPath = path.join(__dirname, '../public', restaurant.logoUrl);
+      if (fs.existsSync(oldLogoPath)) {
+        fs.unlinkSync(oldLogoPath);
+      }
+    }
+
+    // Update restaurant to remove logo URL
+    await prisma.restaurant.update({
+      where: { slug },
+      data: { logoUrl: null }
+    });
+
+    res.json({
+      success: true,
+      message: 'Logo deleted successfully'
+    });
+  } catch (error) {
+    console.error('Error deleting logo:', error);
+    res.status(500).json({ error: 'Failed to delete logo' });
+  }
+});
+
 // ===== TABLE MANAGEMENT ENDPOINTS =====
 
 // Get all tables for a restaurant
@@ -970,6 +1190,268 @@ app.post('/api/restaurants/:slug/tables', async (req, res) => {
   } catch (error) {
     console.error('Error creating table:', error);
     res.status(500).json({ error: 'Failed to create table' });
+  }
+});
+
+// ===== PAYMENT API ENDPOINTS =====
+
+const paymentService = require('./services/paymentService');
+
+// Create payment intent for order
+app.post('/api/payments/create-intent', async (req, res) => {
+  try {
+    const { amount, currency, sessionId, restaurantId } = req.body;
+
+    if (!amount || !sessionId) {
+      return res.status(400).json({ error: 'Amount and sessionId are required' });
+    }
+
+    const paymentIntent = await paymentService.createPaymentIntent(
+      amount,
+      currency || 'usd',
+      {
+        sessionId,
+        restaurantId,
+        type: 'order_payment'
+      }
+    );
+
+    res.json(paymentIntent);
+  } catch (error) {
+    console.error('Error creating payment intent:', error);
+    res.status(500).json({ error: 'Failed to create payment intent' });
+  }
+});
+
+// Verify payment
+app.post('/api/payments/verify', async (req, res) => {
+  try {
+    const { paymentId, provider } = req.body;
+
+    if (!paymentId) {
+      return res.status(400).json({ error: 'Payment ID is required' });
+    }
+
+    const verification = await paymentService.verifyPayment(paymentId, provider);
+
+    res.json(verification);
+  } catch (error) {
+    console.error('Error verifying payment:', error);
+    res.status(500).json({ error: 'Failed to verify payment' });
+  }
+});
+
+// Stripe webhook handler
+app.post('/api/webhooks/stripe', express.raw({ type: 'application/json' }), async (req, res) => {
+  const sig = req.headers['stripe-signature'];
+  const webhookSecret = process.env.STRIPE_WEBHOOK_SECRET;
+
+  if (!paymentService.stripe || !webhookSecret) {
+    return res.status(400).json({ error: 'Stripe not configured' });
+  }
+
+  try {
+    const event = paymentService.stripe.webhooks.constructEvent(
+      req.body,
+      sig,
+      webhookSecret
+    );
+
+    console.log('Stripe webhook event:', event.type);
+
+    switch (event.type) {
+      case 'payment_intent.succeeded':
+        const paymentIntent = event.data.object;
+        console.log('✅ Payment succeeded:', paymentIntent.id);
+        
+        // Update session status if metadata contains sessionId
+        if (paymentIntent.metadata.sessionId) {
+          await prisma.session.update({
+            where: { id: paymentIntent.metadata.sessionId },
+            data: {
+              status: 'closed',
+              closedAt: new Date(),
+              paidAmount: paymentIntent.amount / 100,
+              paymentMethod: 'card'
+            }
+          });
+        }
+        break;
+
+      case 'payment_intent.payment_failed':
+        const failedPayment = event.data.object;
+        console.log('❌ Payment failed:', failedPayment.id);
+        break;
+
+      case 'customer.subscription.created':
+      case 'customer.subscription.updated':
+        const subscription = event.data.object;
+        console.log('📋 Subscription updated:', subscription.id);
+        break;
+
+      case 'customer.subscription.deleted':
+        const deletedSub = event.data.object;
+        console.log('🗑️ Subscription cancelled:', deletedSub.id);
+        break;
+
+      default:
+        console.log('Unhandled event type:', event.type);
+    }
+
+    res.json({ received: true });
+  } catch (error) {
+    console.error('Stripe webhook error:', error);
+    res.status(400).json({ error: 'Webhook error' });
+  }
+});
+
+// Razorpay webhook handler
+app.post('/api/webhooks/razorpay', async (req, res) => {
+  const webhookSecret = process.env.RAZORPAY_WEBHOOK_SECRET;
+  const crypto = require('crypto');
+
+  if (!paymentService.razorpay || !webhookSecret) {
+    return res.status(400).json({ error: 'Razorpay not configured' });
+  }
+
+  try {
+    const signature = req.headers['x-razorpay-signature'];
+    const body = JSON.stringify(req.body);
+
+    // Verify webhook signature
+    const expectedSignature = crypto
+      .createHmac('sha256', webhookSecret)
+      .update(body)
+      .digest('hex');
+
+    if (signature !== expectedSignature) {
+      return res.status(400).json({ error: 'Invalid signature' });
+    }
+
+    const event = req.body.event;
+    console.log('Razorpay webhook event:', event);
+
+    switch (event) {
+      case 'payment.captured':
+        const payment = req.body.payload.payment.entity;
+        console.log('✅ Payment captured:', payment.id);
+        
+        // Update session if notes contain sessionId
+        if (payment.notes && payment.notes.sessionId) {
+          await prisma.session.update({
+            where: { id: payment.notes.sessionId },
+            data: {
+              status: 'closed',
+              closedAt: new Date(),
+              paidAmount: payment.amount / 100,
+              paymentMethod: 'upi'
+            }
+          });
+        }
+        break;
+
+      case 'payment.failed':
+        const failedPayment = req.body.payload.payment.entity;
+        console.log('❌ Payment failed:', failedPayment.id);
+        break;
+
+      case 'subscription.activated':
+      case 'subscription.charged':
+        const subscription = req.body.payload.subscription.entity;
+        console.log('📋 Subscription updated:', subscription.id);
+        break;
+
+      case 'subscription.cancelled':
+        const cancelledSub = req.body.payload.subscription.entity;
+        console.log('🗑️ Subscription cancelled:', cancelledSub.id);
+        break;
+
+      default:
+        console.log('Unhandled event type:', event);
+    }
+
+    res.json({ status: 'ok' });
+  } catch (error) {
+    console.error('Razorpay webhook error:', error);
+    res.status(400).json({ error: 'Webhook error' });
+  }
+});
+
+// Create customer (for subscriptions)
+app.post('/api/payments/create-customer', async (req, res) => {
+  try {
+    const { email, name, restaurantId } = req.body;
+
+    if (!email || !name) {
+      return res.status(400).json({ error: 'Email and name are required' });
+    }
+
+    const customer = await paymentService.createCustomer(email, name, {
+      restaurantId
+    });
+
+    res.json(customer);
+  } catch (error) {
+    console.error('Error creating customer:', error);
+    res.status(500).json({ error: 'Failed to create customer' });
+  }
+});
+
+// Create subscription
+app.post('/api/payments/create-subscription', async (req, res) => {
+  try {
+    const { customerId, priceId, restaurantId } = req.body;
+
+    if (!customerId || !priceId) {
+      return res.status(400).json({ error: 'Customer ID and price ID are required' });
+    }
+
+    const subscription = await paymentService.createSubscription(
+      customerId,
+      priceId,
+      { restaurantId }
+    );
+
+    res.json(subscription);
+  } catch (error) {
+    console.error('Error creating subscription:', error);
+    res.status(500).json({ error: 'Failed to create subscription' });
+  }
+});
+
+// Cancel subscription
+app.post('/api/payments/cancel-subscription', async (req, res) => {
+  try {
+    const { subscriptionId } = req.body;
+
+    if (!subscriptionId) {
+      return res.status(400).json({ error: 'Subscription ID is required' });
+    }
+
+    const result = await paymentService.cancelSubscription(subscriptionId);
+
+    res.json(result);
+  } catch (error) {
+    console.error('Error cancelling subscription:', error);
+    res.status(500).json({ error: 'Failed to cancel subscription' });
+  }
+});
+
+// Refund payment
+app.post('/api/payments/refund', async (req, res) => {
+  try {
+    const { paymentId, amount } = req.body;
+
+    if (!paymentId) {
+      return res.status(400).json({ error: 'Payment ID is required' });
+    }
+
+    const refund = await paymentService.refundPayment(paymentId, amount);
+
+    res.json(refund);
+  } catch (error) {
+    console.error('Error processing refund:', error);
+    res.status(500).json({ error: 'Failed to process refund' });
   }
 });
 
