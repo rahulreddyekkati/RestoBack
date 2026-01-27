@@ -6,172 +6,192 @@ datasource db {
   provider = "postgresql"
 }
 
-
 model User {
-  id            String              @id @default(cuid())
-  clerkUserId   String?             @unique  // Optional for future Clerk integration
-  name          String                       // Owner's full name
-  email         String              @unique
-  passwordHash  String                       // Hashed password
-  createdAt     DateTime            @default(now())
-  updatedAt     DateTime            @updatedAt
-  restaurants   RestaurantMember[]
+  id           String             @id @default(cuid())
+  clerkUserId  String?            @unique // Optional for future Clerk integration
+  name         String // Owner's full name
+  email        String             @unique
+  passwordHash String // Hashed password
+  createdAt    DateTime           @default(now())
+  updatedAt    DateTime           @updatedAt
+  restaurants  RestaurantMember[]
+  employees    Employee[]
 }
 
 model Restaurant {
-  id                    String              @id @default(cuid())
-  name                  String
-  slug                  String              @unique
-  location              String?             // Restaurant address/city
-  country               String              @default("IN")      // Changed to India
-  currency              String              @default("INR")     // Changed to INR
-  
+  id       String  @id @default(cuid())
+  name     String
+  slug     String  @unique
+  location String? // Restaurant address/city
+  country  String  @default("IN") // Changed to India
+  currency String  @default("INR") // Changed to INR
+
   // Branding
-  logoUrl               String?
-  themePrimary          String?             // Hex color
-  themeAccent           String?             // Hex color
-  cuisine               String?             // Italian, Mexican, Asian, etc.
-  emoji                 String?             // Restaurant emoji for visual representation
-  rating                Float?              @default(4.5)
-  deliveryTime          String?             @default("30 mins")
-  
+  logoUrl      String?
+  themePrimary String? // Hex color
+  themeAccent  String? // Hex color
+  cuisine      String? // Italian, Mexican, Asian, etc.
+  emoji        String? // Restaurant emoji for visual representation
+  rating       Float?  @default(4.5)
+  deliveryTime String? @default("30 mins")
+
+  // Restaurant Mode & Billing
+  mode               String  @default("table") // "table" or "foodtruck"
+  billingEnabled     Boolean @default(true)
+  paymentBeforeOrder Boolean @default(false) // Require payment before placing order
+
   // Subscription
-  subscriptionId        String?             @unique
-  subscriptionStatus    String              @default("pending") // pending, active, past_due, canceled, expired
-  subscriptionPlan      String?             // basic-monthly, pro-monthly, enterprise-monthly
+  subscriptionId        String?   @unique
+  subscriptionStatus    String    @default("pending") // pending, active, past_due, canceled, expired
+  subscriptionPlan      String? // basic-monthly, pro-monthly, enterprise-monthly
   subscriptionStartedAt DateTime?
   subscriptionExpiresAt DateTime?
-  
+
   // Payment Gateway Keys (encrypted)
-  razorpayKeyId         String?
-  razorpayKeySecret     String?             // Should be encrypted
-  stripePublishableKey  String?
-  stripeSecretKey       String?             // Should be encrypted
-  
+  razorpayKeyId        String?
+  razorpayKeySecret    String? // Should be encrypted
+  stripePublishableKey String?
+  stripeSecretKey      String? // Should be encrypted
+
   // Kitchen Access
-  kitchenPinHash        String?
-  kitchenPinUpdatedAt   DateTime?
-  
-  createdAt             DateTime            @default(now())
-  updatedAt             DateTime            @updatedAt
-  
+  kitchenPinHash      String?
+  kitchenPinUpdatedAt DateTime?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
   // Relations
-  members               RestaurantMember[]
-  categories            Category[]
-  menuItems             MenuItem[]
-  tables                Table[]
-  orders                Order[]
-  sessions              Session[]           // Dining sessions
-  subscriptions         Subscription[]
-  cashPaymentRequests   CashPaymentRequest[]
-  
+  members             RestaurantMember[]
+  categories          Category[]
+  menuItems           MenuItem[]
+  tables              Table[]
+  orders              Order[]
+  sessions            Session[] // Dining sessions
+  subscriptions       Subscription[]
+  cashPaymentRequests CashPaymentRequest[]
+  waiterCalls         WaiterCall[]
+  employees           Employee[]
+  auditLogs           AuditLog[]
+  menuTheme           MenuTheme?
+
   @@index([slug])
   @@index([subscriptionId])
 }
 
 model RestaurantMember {
-  id            String      @id @default(cuid())
-  restaurantId  String
-  userId        String
-  role          String      @default("OWNER") // OWNER, MANAGER
-  createdAt     DateTime    @default(now())
-  
-  restaurant    Restaurant  @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
-  user          User        @relation(fields: [userId], references: [id], onDelete: Cascade)
-  
+  id           String   @id @default(cuid())
+  restaurantId String
+  userId       String
+  role         String   @default("OWNER") // OWNER, MANAGER
+  createdAt    DateTime @default(now())
+
+  restaurant Restaurant @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+  user       User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+
   @@unique([restaurantId, userId])
   @@index([userId])
 }
 
 model Category {
-  id            String      @id @default(cuid())
-  restaurantId  String
-  name          String
-  sortOrder     Int         @default(0)
-  createdAt     DateTime    @default(now())
-  updatedAt     DateTime    @updatedAt
-  
-  restaurant    Restaurant  @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
-  menuItems     MenuItem[]
-  
+  id           String   @id @default(cuid())
+  restaurantId String
+  name         String
+  sortOrder    Int      @default(0)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  restaurant Restaurant @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+  menuItems  MenuItem[]
+
   @@index([restaurantId])
 }
 
 model MenuItem {
-  id            String      @id @default(cuid())
-  restaurantId  String
-  categoryId    String
-  name          String
-  description   String?
-  price         Float
-  imageUrl      String?
-  emoji         String?     // Fallback emoji for visual representation
-  isAvailable   Boolean     @default(true)
-  isVegetarian  Boolean     @default(false)
-  isVegan       Boolean     @default(false)
-  isGlutenFree  Boolean     @default(false)
-  spiceLevel    Int         @default(0)      // 0=none, 1=mild, 2=medium, 3=hot
-  createdAt     DateTime    @default(now())
-  updatedAt     DateTime    @updatedAt
-  
-  restaurant    Restaurant  @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
-  category      Category    @relation(fields: [categoryId], references: [id], onDelete: Cascade)
-  orderItems    OrderItem[]
-  
+  id                String   @id @default(cuid())
+  restaurantId      String
+  categoryId        String
+  name              String
+  description       String?
+  price             Float
+  imageUrl          String?
+  emoji             String? // Fallback emoji for visual representation
+  alternativeItemId String? // Suggested alternative when item is unavailable
+  isAvailable       Boolean  @default(true)
+  isVegetarian      Boolean  @default(false)
+  isVegan           Boolean  @default(false)
+  isGlutenFree      Boolean  @default(false)
+  spiceLevel        Int      @default(0) // 0=none, 1=mild, 2=medium, 3=hot
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  restaurant      Restaurant  @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+  category        Category    @relation(fields: [categoryId], references: [id], onDelete: Cascade)
+  alternativeItem MenuItem?   @relation("ItemAlternative", fields: [alternativeItemId], references: [id], onDelete: SetNull)
+  alternativeFor  MenuItem[]  @relation("ItemAlternative")
+  orderItems      OrderItem[]
+
   @@index([restaurantId])
   @@index([categoryId])
+  @@index([alternativeItemId])
 }
 
 model Table {
-  id            String      @id @default(cuid())
-  restaurantId  String
-  number        Int
-  label         String?
-  createdAt     DateTime    @default(now())
-  updatedAt     DateTime    @updatedAt
-  
-  restaurant    Restaurant  @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
-  
+  id           String   @id @default(cuid())
+  restaurantId String
+  number       Int
+  label        String?
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  restaurant Restaurant @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+
   @@unique([restaurantId, number])
   @@index([restaurantId])
 }
 
 // Dining Session - Groups all orders from one table visit
 model Session {
-  id            String      @id @default(cuid())
-  restaurantId  String
-  tableNumber   Int
-  status        String      @default("active")  // active, closed
-  
+  id           String @id @default(cuid())
+  restaurantId String
+  tableNumber  Int
+  status       String @default("active") // active, closed, refunded
+
+  // Customer contact info for notifications
+  customerEmail String?
+  customerPhone String?
+  customerName  String?
+
   // Timestamps
-  startedAt     DateTime    @default(now())
-  closedAt      DateTime?
-  
+  startedAt DateTime  @default(now())
+  closedAt  DateTime?
+
   // Financial
-  totalAmount   Float       @default(0)
-  paidAmount    Float       @default(0)
-  paymentMethod String?     // cash, card, etc.
-  
+  totalAmount   Float   @default(0)
+  paidAmount    Float   @default(0)
+  paymentMethod String? // cash, card, etc.
+
   // Relations
-  restaurant    Restaurant  @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
-  orders        Order[]
-  
+  restaurant Restaurant @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+  orders     Order[]
+
   @@index([restaurantId, tableNumber, status])
 }
 
 model Order {
-  id                  String      @id @default(cuid())
-  restaurantId        String
-  sessionId           String?     // Link to dining session
-  tableNumberSnapshot Int
-  status              String      @default("received") // received, cooking, ready, served
-  createdAt           DateTime    @default(now())
-  updatedAt           DateTime    @updatedAt
-  
-  restaurant          Restaurant  @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
-  session             Session?    @relation(fields: [sessionId], references: [id], onDelete: SetNull)
-  items               OrderItem[]
-  
+  id                   String   @id @default(cuid())
+  restaurantId         String
+  sessionId            String? // Link to dining session
+  tableNumberSnapshot  Int? // Nullable for food truck mode
+  customerNameSnapshot String? // For food truck mode
+  status               String   @default("received") // received, cooking, ready, served
+  placedByStaff        Boolean  @default(false) // True if order was added by admin/kitchen staff
+  createdAt            DateTime @default(now())
+  updatedAt            DateTime @updatedAt
+
+  restaurant Restaurant  @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+  session    Session?    @relation(fields: [sessionId], references: [id], onDelete: SetNull)
+  items      OrderItem[]
+
   @@index([restaurantId])
   @@index([sessionId])
   @@index([status])
@@ -179,96 +199,293 @@ model Order {
 }
 
 model OrderItem {
-  id                  String      @id @default(cuid())
-  orderId             String
-  menuItemIdSnapshot  String
-  nameSnapshot        String
-  priceSnapshot       Float
-  quantity            Int         @default(1)
-  notes               String?
-  
-  order               Order       @relation(fields: [orderId], references: [id], onDelete: Cascade)
-  menuItem            MenuItem?   @relation(fields: [menuItemIdSnapshot], references: [id], onDelete: SetNull)
-  
+  id                 String  @id @default(cuid())
+  orderId            String
+  menuItemIdSnapshot String
+  nameSnapshot       String
+  priceSnapshot      Float
+  quantity           Int     @default(1)
+  notes              String?
+  chefInstructions   String? @db.VarChar(200) // Chef instructions for special requests
+  hasAllergyWarning  Boolean @default(false) // Flag for allergy mentions
+
+  order    Order     @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  menuItem MenuItem? @relation(fields: [menuItemIdSnapshot], references: [id], onDelete: SetNull)
+
   @@index([orderId])
 }
 
 // Subscription tracking
 model Subscription {
-  id                String      @id @default(cuid())
-  restaurantId      String
-  userId            String
-  planId            String      // basic-monthly, pro-monthly, enterprise-monthly
-  status            String      @default("active") // active, canceled, expired
-  
+  id           String @id @default(cuid())
+  restaurantId String
+  userId       String
+  planId       String // basic-monthly, pro-monthly, enterprise-monthly
+  status       String @default("active") // active, canceled, expired
+
   // Pricing
-  amount            Float
-  currency          String      @default("INR")
-  couponCode        String?
-  discountAmount    Float       @default(0)
-  
+  amount         Float
+  currency       String  @default("INR")
+  couponCode     String?
+  discountAmount Float   @default(0)
+
   // Payment
-  paymentId         String?
-  paymentProvider   String      @default("razorpay") // razorpay, stripe
-  
+  paymentId       String?
+  paymentProvider String  @default("razorpay") // razorpay, stripe
+
   // Dates
-  startDate         DateTime    @default(now())
-  expiryDate        DateTime
-  canceledAt        DateTime?
-  
-  createdAt         DateTime    @default(now())
-  updatedAt         DateTime    @updatedAt
-  
-  restaurant        Restaurant  @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
-  
+  startDate  DateTime  @default(now())
+  expiryDate DateTime
+  canceledAt DateTime?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  restaurant Restaurant @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+
   @@index([restaurantId])
   @@index([status])
 }
 
 // Cash payment requests (for admin notification)
 model CashPaymentRequest {
-  id            String      @id @default(cuid())
-  restaurantId  String
-  sessionId     String
-  tableNumber   Int
-  amount        Float
-  status        String      @default("pending") // pending, approved, completed
-  
+  id           String @id @default(cuid())
+  restaurantId String
+  sessionId    String
+  tableNumber  Int
+  amount       Float
+  status       String @default("pending") // pending, approved, completed
+
   // Notification
-  notifiedAt    DateTime?
-  approvedAt    DateTime?
-  approvedBy    String?     // Admin user ID
-  
-  createdAt     DateTime    @default(now())
-  updatedAt     DateTime    @updatedAt
-  
-  restaurant    Restaurant  @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
-  
+  notifiedAt DateTime?
+  approvedAt DateTime?
+  approvedBy String? // Admin user ID
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  restaurant Restaurant @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+
   @@index([restaurantId, status])
   @@index([sessionId])
 }
 
+// Refund audit trail for financial compliance
+model Refund {
+  id           String  @id @default(cuid())
+  orderId      String
+  sessionId    String?
+  restaurantId String
+
+  // Financial details
+  amount            Float
+  currency          String  @default("INR")
+  originalPaymentId String? // Payment gateway transaction ID
+  refundId          String? // Refund transaction ID from gateway
+
+  // Refund details
+  reason     String
+  refundedBy String // Admin user ID or name
+  status     String @default("pending") // pending, processing, completed, failed
+
+  // Payment gateway
+  paymentProvider String? // razorpay, stripe, cash
+  gatewayResponse String? // JSON response from payment gateway
+
+  // Audit trail
+  initiatedAt  DateTime  @default(now())
+  completedAt  DateTime?
+  failedAt     DateTime?
+  errorMessage String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([orderId])
+  @@index([sessionId])
+  @@index([restaurantId])
+  @@index([status])
+  @@index([createdAt])
+}
+
+// Payment transactions for complete audit trail
+model PaymentTransaction {
+  id           String @id @default(cuid())
+  sessionId    String
+  restaurantId String
+
+  // Transaction details
+  amount          Float
+  currency        String @default("INR")
+  paymentMethod   String // card, upi, cash
+  paymentProvider String // razorpay, stripe, mock
+
+  // Gateway details
+  gatewayOrderId   String? // Order ID from payment gateway
+  gatewayPaymentId String? // Payment ID from gateway
+  gatewaySignature String? // Signature for verification
+
+  // Status
+  status String @default("pending") // pending, authorized, captured, failed, refunded
+
+  // Audit
+  initiatedAt  DateTime  @default(now())
+  completedAt  DateTime?
+  failedAt     DateTime?
+  errorMessage String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([sessionId])
+  @@index([restaurantId])
+  @@index([status])
+  @@index([gatewayPaymentId])
+}
+
 // Coupon codes
 model Coupon {
-  id                String      @id @default(cuid())
-  code              String      @unique
-  discountPercent   Int         // 0-100
-  discountAmount    Float?      // Fixed amount discount
-  
+  id              String @id @default(cuid())
+  code            String @unique
+  discountPercent Int // 0-100
+  discountAmount  Float? // Fixed amount discount
+
   // Validity
-  validFrom         DateTime    @default(now())
-  validUntil        DateTime?
-  maxUses           Int?
-  usedCount         Int         @default(0)
-  
+  validFrom  DateTime  @default(now())
+  validUntil DateTime?
+  maxUses    Int?
+  usedCount  Int       @default(0)
+
   // Restrictions
-  minAmount         Float?      // Minimum order amount
-  applicablePlans   String[]    // Empty = all plans
-  
-  isActive          Boolean     @default(true)
-  createdAt         DateTime    @default(now())
-  updatedAt         DateTime    @updatedAt
-  
+  minAmount       Float? // Minimum order amount
+  applicablePlans String[] // Empty = all plans
+
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
   @@index([code])
   @@index([isActive])
+}
+
+// Waiter call requests from customers
+model WaiterCall {
+  id           String  @id @default(cuid())
+  restaurantId String
+  tableNumber  Int?
+  customerName String?
+  status       String  @default("pending") // pending, acknowledged, resolved
+  reason       String? // Optional reason for call
+
+  // Timestamps
+  createdAt      DateTime  @default(now())
+  acknowledgedAt DateTime?
+  resolvedAt     DateTime?
+  resolvedBy     String? // Staff member who resolved
+
+  restaurant Restaurant @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+
+  @@index([restaurantId, status])
+  @@index([createdAt])
+}
+
+// Employee role enum
+enum EmployeeRole {
+  KITCHEN_STAFF
+  WAITER
+  MANAGER
+  ADMIN
+}
+
+// Employee management
+model Employee {
+  id            String       @id @default(cuid())
+  restaurantId  String
+  userId        String? // Link to User if they have login
+  name          String
+  email         String
+  passwordHash  String? // Hashed password for employee login
+  phone         String?
+  role          EmployeeRole
+  permissions   String[] // Array of permission strings
+  isActive      Boolean      @default(true)
+  createdAt     DateTime     @default(now())
+  updatedAt     DateTime     @updatedAt
+  deactivatedAt DateTime?
+
+  restaurant Restaurant @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+  user       User?      @relation(fields: [userId], references: [id], onDelete: SetNull)
+  auditLogs  AuditLog[]
+
+  @@unique([restaurantId, email])
+  @@index([restaurantId, isActive])
+}
+
+// Role permission mappings
+model RolePermission {
+  id         String       @id @default(cuid())
+  role       EmployeeRole
+  permission String // e.g., "orders.view", "menu.edit", "analytics.view"
+  createdAt  DateTime     @default(now())
+
+  @@unique([role, permission])
+}
+
+// Audit log for tracking changes
+model AuditLog {
+  id           String   @id @default(cuid())
+  restaurantId String
+  employeeId   String?
+  userId       String?
+  action       String // e.g., "employee.created", "theme.updated"
+  resourceType String // e.g., "Employee", "MenuTheme"
+  resourceId   String?
+  changes      Json? // Before/after values
+  ipAddress    String?
+  userAgent    String?
+  createdAt    DateTime @default(now())
+
+  restaurant Restaurant @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+  employee   Employee?  @relation(fields: [employeeId], references: [id], onDelete: SetNull)
+
+  @@index([restaurantId, createdAt])
+  @@index([employeeId])
+}
+
+// Menu theme customization
+model MenuTheme {
+  id           String @id @default(cuid())
+  restaurantId String @unique
+
+  // Colors
+  primaryColor    String @default("#667eea")
+  secondaryColor  String @default("#764ba2")
+  backgroundColor String @default("#ffffff")
+  textColor       String @default("#333333")
+  accentColor     String @default("#f59e0b")
+
+  // Typography
+  headingFont String @default("Inter")
+  bodyFont    String @default("Inter")
+  fontSize    String @default("medium") // small, medium, large
+
+  // Layout
+  layoutStyle  String @default("grid") // grid, list, card
+  cardStyle    String @default("modern") // modern, classic, minimal
+  borderRadius String @default("medium") // none, small, medium, large
+
+  // Branding
+  showLogo     Boolean @default(true)
+  logoPosition String  @default("center") // left, center, right
+
+  // Preview state (for admin)
+  isDraft     Boolean   @default(false)
+  publishedAt DateTime?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  restaurant Restaurant @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+
+  @@index([restaurantId])
 }

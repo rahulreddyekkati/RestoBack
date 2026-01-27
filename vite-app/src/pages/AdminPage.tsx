@@ -1,11 +1,12 @@
-import { useEffect, useState, useRef } from 'react';
+import { useEffect, useState, useRef, useCallback } from 'react';
 import { useParams } from 'react-router-dom';
-import { Plus, Edit2, Trash2, Save, X, Download, QrCode, Bell, Check, Key } from 'lucide-react';
+import { Plus, Edit2, Trash2, Save, X, Download, QrCode, Bell, Check, Key, ClipboardList, ShoppingCart, ChefHat, CheckCircle, Utensils, Clock, Minus } from 'lucide-react';
 import toast, { Toaster } from 'react-hot-toast';
 import { QRCodeSVG } from 'qrcode.react';
 import JSZip from 'jszip';
 import { saveAs } from 'file-saver';
 import io from 'socket.io-client';
+import WaiterNotificationPanel from '../components/WaiterNotificationPanel';
 
 interface MenuItem {
     id: string;
@@ -21,6 +22,14 @@ interface MenuItem {
     spiceLevel: number;
     categoryId: string;
     category: Category;
+    alternativeItemId?: string;
+    alternativeItem?: {
+        id: string;
+        name: string;
+        price: number;
+        emoji?: string;
+        isAvailable: boolean;
+    };
 }
 
 interface Category {
@@ -44,20 +53,60 @@ interface Restaurant {
     themeAccent?: string;
     emoji?: string;
     logoUrl?: string;
+    mode?: 'table' | 'foodtruck';
+    billingEnabled?: boolean;
     categories: Category[];
     menuItems: MenuItem[];
+}
+
+interface OrderItem {
+    id: string;
+    nameSnapshot: string;
+    priceSnapshot: number;
+    quantity: number;
+    notes?: string;
+}
+
+interface Order {
+    id: string;
+    tableNumberSnapshot: number | null;
+    customerNameSnapshot: string | null;
+    status: 'received' | 'cooking' | 'ready' | 'served';
+    placedByStaff: boolean;
+    createdAt: string;
+    updatedAt: string;
+    items: OrderItem[];
 }
 
 const AdminPage = () => {
     const { restaurantSlug } = useParams<{ restaurantSlug: string }>();
     const [restaurant, setRestaurant] = useState<Restaurant | null>(null);
     const [loading, setLoading] = useState(true);
-    const [activeTab, setActiveTab] = useState<'menu' | 'categories' | 'qrcodes' | 'analytics' | 'payments' | 'settings'>('menu');
+    const [activeTab, setActiveTab] = useState<'menu' | 'categories' | 'qrcodes' | 'orders' | 'analytics' | 'payments' | 'settings' | 'waiter-calls'>('menu');
     const [showItemModal, setShowItemModal] = useState(false);
     const [editingItem, setEditingItem] = useState<MenuItem | null>(null);
     const [showCategoryModal, setShowCategoryModal] = useState(false);
     const [editingCategory, setEditingCategory] = useState<Category | null>(null);
     const [searchTerm, setSearchTerm] = useState('');
+
+    // Orders management states
+    const [orders, setOrders] = useState<Order[]>([]);
+    const [loadingOrders, setLoadingOrders] = useState(false);
+    const [ordersStatusFilter, setOrdersStatusFilter] = useState<'all' | 'received' | 'cooking' | 'ready' | 'served'>('all');
+    const [showAddOrderModal, setShowAddOrderModal] = useState(false);
+    const [addOrderSearchTerm, setAddOrderSearchTerm] = useState('');
+
+    // Admin order creation states (for Add Order modal)
+    const [orderItems, setOrderItems] = useState<Map<string, MenuItem & { quantity: number }>>(new Map());
+    const [selectedTable, setSelectedTable] = useState('');
+    const [customerName, setCustomerName] = useState('');
+    const [creatingOrder, setCreatingOrder] = useState(false);
+
+    // Edit Order modal states
+    const [showEditOrderModal, setShowEditOrderModal] = useState(false);
+    const [editingOrder, setEditingOrder] = useState<Order | null>(null);
+    const [editOrderItems, setEditOrderItems] = useState<Map<string, OrderItem & { menuItemId?: string }>>(new Map());
+    const [updatingOrder, setUpdatingOrder] = useState(false);
 
     // QR Code states
     const [tables, setTables] = useState<Table[]>([]);
@@ -79,6 +128,10 @@ const AdminPage = () => {
     const [cashPaymentRequests, setCashPaymentRequests] = useState<any[]>([]);
     const [showNotifications, setShowNotifications] = useState(false);
 
+    // Waiter call states
+    const [waiterCalls, setWaiterCalls] = useState<any[]>([]);
+    const [showWaiterCalls, setShowWaiterCalls] = useState(false);
+
     // API Key management states
     const [apiKeys, setApiKeys] = useState({
         razorpayKeyId: '',
@@ -93,6 +146,31 @@ const AdminPage = () => {
     const [logoPreview, setLogoPreview] = useState<string | null>(null);
     const fileInputRef = useRef<HTMLInputElement>(null);
 
+    // Restaurant mode and billing states
+    const [restaurantMode, setRestaurantMode] = useState<'table' | 'foodtruck'>('table');
+    const [billingEnabled, setBillingEnabled] = useState(true);
+    const [paymentBeforeOrder, setPaymentBeforeOrder] = useState(false);
+    const [savingSettings, setSavingSettings] = useState(false);
+
+    // Theme customization states
+    const [themePrimary, setThemePrimary] = useState('#FF6B35');
+    const [themeAccent, setThemeAccent] = useState('#F7931E');
+    const [savingTheme, setSavingTheme] = useState(false);
+
+    // Subscription states
+    const [subscriptionInfo, setSubscriptionInfo] = useState<any>(null);
+    const [loadingSubscription, setLoadingSubscription] = useState(false);
+
+    // Employee management states
+    const [employees, setEmployees] = useState<any[]>([]);
+    const [showAddEmployeeModal, setShowAddEmployeeModal] = useState(false);
+    const [employeeForm, setEmployeeForm] = useState({
+        name: '',
+        email: '',
+        role: 'STAFF'
+    });
+    const [addingEmployee, setAddingEmployee] = useState(false);
+
     // Form states
     const [itemForm, setItemForm] = useState({
         name: '',
@@ -104,7 +182,8 @@ const AdminPage = () => {
         isVegetarian: false,
         isVegan: false,
         isGlutenFree: false,
-        spiceLevel: 0
+        spiceLevel: 0,
+        alternativeItemId: ''
     });
 
     const [categoryForm, setCategoryForm] = useState({
@@ -114,12 +193,12 @@ const AdminPage = () => {
 
     useEffect(() => {
         fetchRestaurant();
-        
+
         // Setup Socket.io for real-time notifications
         if (restaurant?.id) {
             const socket = io('http://localhost:5001');
             socket.emit('join:restaurant', restaurant.id);
-            
+
             socket.on('cash-payment-request', (data) => {
                 toast.success(`💵 Cash payment request from Table ${data.tableNumber}`, {
                     duration: 5000
@@ -127,7 +206,53 @@ const AdminPage = () => {
                 fetchCashPaymentRequests();
             });
 
+            // Listen for waiter calls
+            socket.on('waiter:called', (data) => {
+                const identifier = data.customerName || `Table ${data.tableNumber}`;
+                toast.success(`🔔 Waiter requested by ${identifier}`, {
+                    duration: 5000,
+                    icon: '🔔',
+                });
+                fetchWaiterCalls();
+            });
+
+            // Listen for new orders
+            socket.on('order:created', (newOrder: Order) => {
+                setOrders((prev) => [newOrder, ...prev]);
+                const identifier = newOrder.customerNameSnapshot || `Table ${newOrder.tableNumberSnapshot}`;
+                toast.success(`🔔 New order from ${identifier}!`, {
+                    duration: 4000,
+                    style: {
+                        background: '#10b981',
+                        color: '#fff',
+                        fontWeight: '600',
+                    },
+                });
+            });
+
+            // Listen for order updates
+            socket.on('order:updated', (updatedOrder: Order) => {
+                setOrders((prev) =>
+                    prev.map((order) => (order.id === updatedOrder.id ? updatedOrder : order))
+                );
+            });
+
+            // Listen for payment completion - remove served orders
+            socket.on('payment:completed', (data: { tableNumber: number }) => {
+                setOrders((prev) =>
+                    prev.filter((order) => order.tableNumberSnapshot !== data.tableNumber)
+                );
+                toast.success(`✅ Payment completed for Table ${data.tableNumber}`, {
+                    duration: 3000,
+                });
+            });
+
             return () => {
+                socket.off('cash-payment-request');
+                socket.off('waiter:called');
+                socket.off('order:created');
+                socket.off('order:updated');
+                socket.off('payment:completed');
                 socket.disconnect();
             };
         }
@@ -141,12 +266,21 @@ const AdminPage = () => {
             }
             const data = await res.json();
             setRestaurant(data);
+
+            // Load restaurant mode and billing settings
+            setRestaurantMode(data.mode || 'table');
+            setBillingEnabled(data.billingEnabled !== false);
+            setPaymentBeforeOrder(data.paymentBeforeOrder || false);
             
+            // Load theme colors
+            setThemePrimary(data.themePrimary || '#FF6B35');
+            setThemeAccent(data.themeAccent || '#F7931E');
+
             // Load logo preview if available
             if (data.logoUrl) {
                 setLogoPreview(`http://localhost:5001${data.logoUrl}`);
             }
-            
+
             // Load API keys if available
             if (data.razorpayKeyId) {
                 setApiKeys(prev => ({
@@ -162,16 +296,112 @@ const AdminPage = () => {
                     stripeSecretKey: '••••••••' // Masked for security
                 }));
             }
-            
+
             setLoading(false);
-            
+
             // Fetch cash payment requests
             fetchCashPaymentRequests();
+            fetchWaiterCalls();
+            fetchSubscriptionInfo();
+            fetchEmployees();
         } catch (error) {
             console.error('Error fetching restaurant:', error);
             toast.error('Failed to load restaurant data');
             setRestaurant(null);
             setLoading(false);
+        }
+    };
+
+    const fetchSubscriptionInfo = async () => {
+        setLoadingSubscription(true);
+        try {
+            const res = await fetch(`http://localhost:5001/api/restaurants/${restaurantSlug}/subscription`);
+            if (res.ok) {
+                const data = await res.json();
+                setSubscriptionInfo(data);
+            }
+        } catch (error) {
+            console.error('Error fetching subscription:', error);
+        } finally {
+            setLoadingSubscription(false);
+        }
+    };
+
+    const fetchEmployees = async () => {
+        try {
+            const res = await fetch(`http://localhost:5001/api/restaurants/${restaurantSlug}/employees/dev`);
+            if (res.ok) {
+                const data = await res.json();
+                setEmployees(data);
+            }
+        } catch (error) {
+            console.error('Error fetching employees:', error);
+        }
+    };
+
+    const handleAddEmployee = async () => {
+        if (!employeeForm.name || !employeeForm.email) {
+            toast.error('Name and email are required');
+            return;
+        }
+
+        if (!restaurant?.id) {
+            toast.error('Restaurant not found');
+            return;
+        }
+
+        setAddingEmployee(true);
+        try {
+            const res = await fetch('http://localhost:5001/api/restaurants/employees/dev', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    restaurantId: restaurant.id,
+                    name: employeeForm.name,
+                    email: employeeForm.email,
+                    role: employeeForm.role
+                })
+            });
+
+            if (!res.ok) {
+                const error = await res.json();
+                throw new Error(error.error || 'Failed to add employee');
+            }
+
+            const newEmployee = await res.json();
+            setEmployees([...employees, newEmployee]);
+            setShowAddEmployeeModal(false);
+            setEmployeeForm({ name: '', email: '', role: 'STAFF' });
+            toast.success('Employee added successfully');
+            fetchSubscriptionInfo(); // Refresh usage stats
+        } catch (error: any) {
+            console.error('Error adding employee:', error);
+            toast.error(error.message || 'Failed to add employee');
+        } finally {
+            setAddingEmployee(false);
+        }
+    };
+
+    const handleRemoveEmployee = async (memberId: string) => {
+        if (!confirm('Are you sure you want to remove this employee?')) {
+            return;
+        }
+
+        try {
+            const res = await fetch(`http://localhost:5001/api/restaurants/employees/${memberId}`, {
+                method: 'DELETE'
+            });
+
+            if (!res.ok) {
+                throw new Error('Failed to remove employee');
+            }
+
+            setEmployees(employees.filter(e => e.id !== memberId));
+            toast.success('Employee removed successfully');
+            fetchSubscriptionInfo(); // Refresh usage stats
+        } catch (error) {
+            console.error('Error removing employee:', error);
+            toast.error('Failed to remove employee');
         }
     };
 
@@ -198,7 +428,263 @@ const AdminPage = () => {
         if (activeTab === 'payments' && restaurantSlug) {
             fetchPayments();
         }
-    }, [activeTab, analyticsDate, restaurantSlug]);
+        if (activeTab === 'orders' && restaurantSlug) {
+            fetchOrders();
+        }
+    }, [activeTab, analyticsDate, restaurantSlug, ordersStatusFilter]);
+
+    const fetchOrders = async () => {
+        setLoadingOrders(true);
+        try {
+            const statusParam = ordersStatusFilter !== 'all' ? `?status=${ordersStatusFilter}` : '';
+            const res = await fetch(`http://localhost:5001/api/restaurants/${restaurantSlug}/orders${statusParam}`);
+            const data = await res.json();
+            setOrders(data);
+        } catch (error) {
+            console.error('Error fetching orders:', error);
+            toast.error('Failed to load orders');
+        } finally {
+            setLoadingOrders(false);
+        }
+    };
+
+    // Update order status from admin dashboard
+    const handleUpdateOrderStatus = async (orderId: string, newStatus: string) => {
+        try {
+            await fetch(`http://localhost:5001/api/orders/${orderId}/status`, {
+                method: 'PATCH',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ status: newStatus })
+            });
+            toast.success(`Order status updated to ${newStatus}`);
+            fetchOrders();
+        } catch (error) {
+            console.error('Error updating order status:', error);
+            toast.error('Failed to update order status');
+        }
+    };
+
+    const handleCancelOrder = async (orderId: string, reason?: string) => {
+        if (!confirm('Are you sure you want to cancel this order? This action cannot be undone.')) return;
+
+        try {
+            await fetch(`http://localhost:5001/api/orders/${orderId}/cancel`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ reason: reason || 'Cancelled by admin' })
+            });
+            toast.success('Order cancelled successfully');
+            fetchOrders();
+        } catch (error) {
+            console.error('Error cancelling order:', error);
+            toast.error('Failed to cancel order');
+        }
+    };
+
+    const handleRefundPayment = async (sessionId: string, amount: number, tableNumber: number) => {
+        // Enhanced confirmation with reason input
+        const reason = prompt(`Refund $${amount.toFixed(2)} for Table ${tableNumber}?\n\nPlease provide a reason (minimum 5 characters):`);
+        
+        if (!reason || reason.trim().length < 5) {
+            if (reason !== null) { // User didn't cancel
+                toast.error('Refund reason is required (minimum 5 characters)');
+            }
+            return;
+        }
+
+        try {
+            // Get all orders from this session
+            const sessionRes = await fetch(`http://localhost:5001/api/sessions/${sessionId}`);
+            const sessionData = await sessionRes.json();
+            
+            // Process refunds using production-ready endpoint
+            for (const order of sessionData.orders) {
+                await fetch(`http://localhost:5001/api/refunds/order/${order.id}`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ reason: reason.trim() })
+                });
+            }
+
+            toast.success(`Refunded $${amount.toFixed(2)} successfully!`);
+            fetchPayments();
+        } catch (error) {
+            console.error('Error refunding payment:', error);
+            toast.error('Failed to process refund');
+        }
+    };
+
+    const handleAddOrderItem = (item: MenuItem) => {
+        const newOrderItems = new Map(orderItems);
+        const existingItem = newOrderItems.get(item.id);
+
+        if (existingItem) {
+            newOrderItems.set(item.id, { ...existingItem, quantity: existingItem.quantity + 1 });
+        } else {
+            newOrderItems.set(item.id, { ...item, quantity: 1 });
+        }
+        setOrderItems(newOrderItems);
+    };
+
+    const handleUpdateOrderItemQuantity = (itemId: string, delta: number) => {
+        const newOrderItems = new Map(orderItems);
+        const item = newOrderItems.get(itemId);
+        if (item) {
+            const newQuantity = item.quantity + delta;
+            if (newQuantity <= 0) {
+                newOrderItems.delete(itemId);
+            } else {
+                newOrderItems.set(itemId, { ...item, quantity: newQuantity });
+            }
+        }
+        setOrderItems(newOrderItems);
+    };
+
+    const handleCreateAdminOrder = async () => {
+        const isFoodTruckMode = restaurant?.mode === 'foodtruck';
+        
+        if (isFoodTruckMode && !customerName.trim()) {
+            toast.error('Please enter customer name');
+            return;
+        }
+        
+        if (!isFoodTruckMode && !selectedTable) {
+            toast.error('Please select a table');
+            return;
+        }
+        
+        if (orderItems.size === 0) {
+            toast.error('Please add items to the order');
+            return;
+        }
+
+        setCreatingOrder(true);
+        try {
+            const items = Array.from(orderItems.values()).map(item => ({
+                id: item.id,
+                name: item.name,
+                price: item.price,
+                quantity: item.quantity,
+                notes: null
+            }));
+
+            const requestBody: any = {
+                items
+            };
+
+            if (isFoodTruckMode) {
+                requestBody.customerName = customerName.trim();
+            } else {
+                requestBody.tableNumber = parseInt(selectedTable);
+            }
+
+            await fetch(`http://localhost:5001/api/restaurants/${restaurantSlug}/admin-order`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(requestBody)
+            });
+
+            toast.success('Order created successfully!');
+            setShowAddOrderModal(false);
+            setSelectedTable('');
+            setCustomerName('');
+            setOrderItems(new Map());
+            fetchOrders();
+        } catch (error) {
+            console.error('Error creating admin order:', error);
+            toast.error('Failed to create order');
+        } finally {
+            setCreatingOrder(false);
+        }
+    };
+
+    // Edit order handlers
+    const handleOpenEditOrderModal = (order: Order) => {
+        setEditingOrder(order);
+        const itemsMap = new Map();
+        order.items.forEach(item => {
+            itemsMap.set(item.id, { ...item });
+        });
+        setEditOrderItems(itemsMap);
+        setShowEditOrderModal(true);
+    };
+
+    const handleEditUpdateQuantity = (itemId: string, delta: number) => {
+        const newItems = new Map(editOrderItems);
+        const item = newItems.get(itemId);
+        if (item) {
+            const newQuantity = item.quantity + delta;
+            if (newQuantity <= 0) {
+                newItems.delete(itemId);
+            } else {
+                newItems.set(itemId, { ...item, quantity: newQuantity });
+            }
+        }
+        setEditOrderItems(newItems);
+    };
+
+    const handleAddItemToEditOrder = (menuItem: MenuItem) => {
+        const newItems = new Map(editOrderItems);
+        // Check if item already exists
+        const existingItem = Array.from(newItems.values()).find(
+            item => item.nameSnapshot === menuItem.name
+        );
+        
+        if (existingItem) {
+            newItems.set(existingItem.id, { 
+                ...existingItem, 
+                quantity: existingItem.quantity + 1 
+            });
+        } else {
+            // Create new item entry
+            const newId = `temp-${Date.now()}`;
+            newItems.set(newId, {
+                id: newId,
+                nameSnapshot: menuItem.name,
+                priceSnapshot: menuItem.price,
+                quantity: 1,
+                menuItemId: menuItem.id
+            });
+        }
+        setEditOrderItems(newItems);
+    };
+
+    const handleUpdateOrder = async () => {
+        if (!editingOrder || editOrderItems.size === 0) {
+            toast.error('Order must have at least one item');
+            return;
+        }
+
+        setUpdatingOrder(true);
+        try {
+            const items = Array.from(editOrderItems.values()).map(item => ({
+                id: item.menuItemId || item.id,
+                name: item.nameSnapshot,
+                price: item.priceSnapshot,
+                quantity: item.quantity,
+                notes: item.notes || null
+            }));
+
+            const res = await fetch(`http://localhost:5001/api/orders/${editingOrder.id}`, {
+                method: 'PATCH',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ items })
+            });
+
+            if (!res.ok) throw new Error('Failed to update order');
+
+            toast.success('Order updated successfully');
+            setShowEditOrderModal(false);
+            setEditingOrder(null);
+            setEditOrderItems(new Map());
+            fetchOrders();
+        } catch (error) {
+            console.error('Error updating order:', error);
+            toast.error('Failed to update order');
+        } finally {
+            setUpdatingOrder(false);
+        }
+    };
 
     const fetchPayments = async () => {
         setLoadingPayments(true);
@@ -216,13 +702,40 @@ const AdminPage = () => {
 
     const fetchCashPaymentRequests = async () => {
         if (!restaurant?.id) return;
-        
+
         try {
             const res = await fetch(`http://localhost:5001/api/cash-payments/${restaurant.id}/pending`);
             const data = await res.json();
             setCashPaymentRequests(data);
         } catch (error) {
             console.error('Error fetching cash payment requests:', error);
+        }
+    };
+
+    const fetchWaiterCalls = async () => {
+        if (!restaurant?.id) return;
+
+        try {
+            const res = await fetch(`http://localhost:5001/api/waiter-calls/${restaurant.id}/pending`);
+            const data = await res.json();
+            setWaiterCalls(data);
+        } catch (error) {
+            console.error('Error fetching waiter calls:', error);
+        }
+    };
+
+    const handleResolveWaiterCall = async (callId: string) => {
+        try {
+            await fetch(`http://localhost:5001/api/waiter-calls/${callId}/resolve`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ resolvedBy: 'admin' })
+            });
+            toast.success('Waiter call resolved!');
+            fetchWaiterCalls();
+        } catch (error) {
+            console.error('Error resolving waiter call:', error);
+            toast.error('Failed to resolve waiter call');
         }
     };
 
@@ -241,16 +754,18 @@ const AdminPage = () => {
         }
     };
 
-    const handleCompleteCashPayment = async (requestId: string) => {
+    const handleDeclineCashPayment = async (requestId: string) => {
+        if (!confirm('Are you sure you want to decline this cash payment request?')) return;
+        
         try {
-            await fetch(`http://localhost:5001/api/cash-payments/${requestId}/complete`, {
+            await fetch(`http://localhost:5001/api/cash-payments/${requestId}/decline`, {
                 method: 'POST'
             });
-            toast.success('Payment completed!');
+            toast.success('Payment request declined');
             fetchCashPaymentRequests();
         } catch (error) {
-            console.error('Error completing payment:', error);
-            toast.error('Failed to complete payment');
+            console.error('Error declining payment:', error);
+            toast.error('Failed to decline payment');
         }
     };
 
@@ -274,6 +789,60 @@ const AdminPage = () => {
             toast.error('Failed to save API keys');
         } finally {
             setSavingKeys(false);
+        }
+    };
+
+    const handleUpdateRestaurantSettings = async () => {
+        setSavingSettings(true);
+        try {
+            const res = await fetch(`http://localhost:5001/api/restaurants/${restaurantSlug}/settings`, {
+                method: 'PATCH',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    mode: restaurantMode,
+                    billingEnabled: billingEnabled,
+                    paymentBeforeOrder: paymentBeforeOrder
+                })
+            });
+
+            if (!res.ok) {
+                const error = await res.json();
+                throw new Error(error.error || 'Failed to update settings');
+            }
+
+            toast.success('Restaurant settings updated successfully!');
+            fetchRestaurant();
+        } catch (error: any) {
+            console.error('Error updating settings:', error);
+            toast.error(error.message || 'Failed to update settings');
+        } finally {
+            setSavingSettings(false);
+        }
+    };
+
+    const handleSaveTheme = async () => {
+        setSavingTheme(true);
+        try {
+            const res = await fetch(`http://localhost:5001/api/restaurants/${restaurantSlug}`, {
+                method: 'PATCH',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    themePrimary: themePrimary,
+                    themeAccent: themeAccent
+                })
+            });
+
+            if (!res.ok) {
+                throw new Error('Failed to save theme');
+            }
+
+            toast.success('Theme colors saved successfully!');
+            fetchRestaurant();
+        } catch (error) {
+            console.error('Error saving theme:', error);
+            toast.error('Failed to save theme colors');
+        } finally {
+            setSavingTheme(false);
         }
     };
 
@@ -449,7 +1018,8 @@ const AdminPage = () => {
             isVegetarian: item.isVegetarian,
             isVegan: item.isVegan,
             isGlutenFree: item.isGlutenFree,
-            spiceLevel: item.spiceLevel
+            spiceLevel: item.spiceLevel,
+            alternativeItemId: item.alternativeItemId || ''
         });
         setShowItemModal(true);
     };
@@ -474,7 +1044,8 @@ const AdminPage = () => {
             isVegetarian: false,
             isVegan: false,
             isGlutenFree: false,
-            spiceLevel: 0
+            spiceLevel: 0,
+            alternativeItemId: ''
         });
     };
 
@@ -697,11 +1268,11 @@ const AdminPage = () => {
                                                                 Approve
                                                             </button>
                                                             <button
-                                                                onClick={() => handleCompleteCashPayment(request.id)}
-                                                                className="flex-1 flex items-center justify-center gap-1 px-3 py-2 bg-blue-500 text-white rounded-lg text-sm font-medium hover:bg-blue-600 transition-colors"
+                                                                onClick={() => handleDeclineCashPayment(request.id)}
+                                                                className="flex-1 flex items-center justify-center gap-1 px-3 py-2 bg-red-500 text-white rounded-lg text-sm font-medium hover:bg-red-600 transition-colors"
                                                             >
-                                                                <Check className="w-4 h-4" />
-                                                                Complete
+                                                                <X className="w-4 h-4" />
+                                                                Decline
                                                             </button>
                                                         </div>
                                                     </div>
@@ -763,6 +1334,18 @@ const AdminPage = () => {
                             QR Codes
                         </button>
                         <button
+                            onClick={() => setActiveTab('orders')}
+                            className={`py-4 px-2 border-b-2 font-medium text-sm transition-colors whitespace-nowrap ${activeTab === 'orders'
+                                ? 'border-orange-500 text-orange-600'
+                                : 'border-transparent text-gray-600 hover:text-gray-900'
+                                }`}
+                        >
+                            <span className="flex items-center gap-1">
+                                <ClipboardList size={16} />
+                                Orders
+                            </span>
+                        </button>
+                        <button
                             onClick={() => setActiveTab('analytics')}
                             className={`py-4 px-2 border-b-2 font-medium text-sm transition-colors whitespace-nowrap ${activeTab === 'analytics'
                                 ? 'border-orange-500 text-orange-600'
@@ -788,6 +1371,18 @@ const AdminPage = () => {
                                 }`}
                         >
                             Settings
+                        </button>
+                        <button
+                            onClick={() => setActiveTab('waiter-calls')}
+                            className={`py-4 px-2 border-b-2 font-medium text-sm transition-colors whitespace-nowrap ${activeTab === 'waiter-calls'
+                                ? 'border-orange-500 text-orange-600'
+                                : 'border-transparent text-gray-600 hover:text-gray-900'
+                                }`}
+                        >
+                            <span className="flex items-center gap-1">
+                                <Bell size={16} />
+                                Waiter Calls
+                            </span>
                         </button>
                     </div>
                 </div>
@@ -1069,6 +1664,158 @@ const AdminPage = () => {
                     </div>
                 )}
 
+                {/* Orders Tab Content */}
+                {activeTab === 'orders' && (
+                    <div>
+                        {/* Orders Header */}
+                        <div className="flex justify-between items-center mb-6">
+                            <div>
+                                <h2 className="text-2xl font-bold text-gray-900">Order Management</h2>
+                                <p className="text-sm text-gray-600 mt-1">{orders.length} orders</p>
+                            </div>
+                            <button
+                                onClick={() => setShowAddOrderModal(true)}
+                                className="px-4 py-2 bg-gradient-to-r from-orange-500 to-orange-600 text-white font-semibold rounded-xl hover:from-orange-600 hover:to-orange-700 transition-all shadow-lg flex items-center gap-2"
+                            >
+                                <ShoppingCart size={18} />
+                                Add Order
+                            </button>
+                        </div>
+
+                        {/* Status Filter Buttons */}
+                        <div className="flex gap-2 mb-6 flex-wrap">
+                            {(['all', 'received', 'cooking', 'ready', 'served'] as const).map((status) => (
+                                <button
+                                    key={status}
+                                    onClick={() => setOrdersStatusFilter(status)}
+                                    className={`px-4 py-2 rounded-lg font-medium text-sm transition-colors ${ordersStatusFilter === status
+                                        ? 'bg-orange-500 text-white'
+                                        : 'bg-gray-100 text-gray-700 hover:bg-gray-200'
+                                        }`}
+                                >
+                                    {status === 'all' ? 'All Orders' : status.charAt(0).toUpperCase() + status.slice(1)}
+                                </button>
+                            ))}
+                        </div>
+
+                        {/* Orders List */}
+                        {loadingOrders ? (
+                            <div className="flex justify-center items-center py-12">
+                                <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-orange-500"></div>
+                            </div>
+                        ) : orders.length === 0 ? (
+                            <div className="text-center py-12 bg-gray-50 rounded-xl">
+                                <ClipboardList className="mx-auto h-12 w-12 text-gray-400" />
+                                <p className="mt-4 text-gray-600">No orders found</p>
+                            </div>
+                        ) : (
+                            <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
+                                {orders.map((order) => (
+                                    <div key={order.id} className="bg-white rounded-xl shadow-md border border-gray-100 overflow-hidden">
+                                        {/* Order Header */}
+                                        <div className="p-4 bg-gradient-to-r from-gray-50 to-white border-b">
+                                            <div className="flex justify-between items-start">
+                                                <div>
+                                                    <h3 className="font-bold text-lg">
+                                                        {order.customerNameSnapshot || `Table ${order.tableNumberSnapshot}`}
+                                                    </h3>
+                                                    <p className="text-xs text-gray-500">
+                                                        {new Date(order.createdAt).toLocaleTimeString()}
+                                                        {order.placedByStaff && (
+                                                            <span className="ml-2 px-2 py-0.5 bg-blue-100 text-blue-700 rounded-full text-xs">
+                                                                Staff Order
+                                                            </span>
+                                                        )}
+                                                    </p>
+                                                </div>
+                                                <span className={`px-3 py-1 rounded-full text-xs font-semibold ${order.status === 'received' ? 'bg-blue-100 text-blue-700' :
+                                                    order.status === 'cooking' ? 'bg-yellow-100 text-yellow-700' :
+                                                        order.status === 'ready' ? 'bg-green-100 text-green-700' :
+                                                            'bg-gray-100 text-gray-700'
+                                                    }`}>
+                                                    {order.status === 'received' && <Clock size={12} className="inline mr-1" />}
+                                                    {order.status === 'cooking' && <ChefHat size={12} className="inline mr-1" />}
+                                                    {order.status === 'ready' && <CheckCircle size={12} className="inline mr-1" />}
+                                                    {order.status === 'served' && <Utensils size={12} className="inline mr-1" />}
+                                                    {order.status.charAt(0).toUpperCase() + order.status.slice(1)}
+                                                </span>
+                                            </div>
+                                        </div>
+
+                                        {/* Order Items */}
+                                        <div className="p-4">
+                                            <ul className="space-y-2">
+                                                {order.items.map((item, idx) => (
+                                                    <li key={idx} className="flex justify-between text-sm">
+                                                        <span className="text-gray-700">
+                                                            {item.quantity}× {item.nameSnapshot || 'Unknown Item'}
+                                                        </span>
+                                                        <span className="text-gray-500">
+                                                            ₹{(item.priceSnapshot * item.quantity).toFixed(2)}
+                                                        </span>
+                                                    </li>
+                                                ))}
+                                            </ul>
+                                            <div className="mt-3 pt-3 border-t flex justify-between font-semibold">
+                                                <span>Total</span>
+                                                <span>₹{order.items.reduce((sum, item) =>
+                                                    sum + (item.priceSnapshot * item.quantity), 0
+                                                ).toFixed(2)}</span>
+                                            </div>
+                                        </div>
+
+                                        {/* Action Buttons */}
+                                        {order.status !== 'served' && (
+                                            <div className="p-4 bg-gray-50 border-t flex gap-2">
+                                                {order.status === 'received' && (
+                                                    <button
+                                                        onClick={() => handleUpdateOrderStatus(order.id, 'cooking')}
+                                                        className="flex-1 px-3 py-2 bg-yellow-500 text-white rounded-lg text-sm font-medium hover:bg-yellow-600 transition-colors flex items-center justify-center gap-1"
+                                                    >
+                                                        <ChefHat size={14} />
+                                                        Start Cooking
+                                                    </button>
+                                                )}
+                                                {order.status === 'cooking' && (
+                                                    <button
+                                                        onClick={() => handleUpdateOrderStatus(order.id, 'ready')}
+                                                        className="flex-1 px-3 py-2 bg-green-500 text-white rounded-lg text-sm font-medium hover:bg-green-600 transition-colors flex items-center justify-center gap-1"
+                                                    >
+                                                        <CheckCircle size={14} />
+                                                        Mark Ready
+                                                    </button>
+                                                )}
+                                                {order.status === 'ready' && (
+                                                    <button
+                                                        onClick={() => handleUpdateOrderStatus(order.id, 'served')}
+                                                        className="flex-1 px-3 py-2 bg-blue-500 text-white rounded-lg text-sm font-medium hover:bg-blue-600 transition-colors flex items-center justify-center gap-1"
+                                                    >
+                                                        <Utensils size={14} />
+                                                        Mark Served
+                                                    </button>
+                                                )}
+                                                <button
+                                                    onClick={() => handleOpenEditOrderModal(order)}
+                                                    className="px-3 py-2 bg-blue-100 text-blue-600 rounded-lg text-sm font-medium hover:bg-blue-200 transition-colors flex items-center gap-1"
+                                                    title="Edit Order"
+                                                >
+                                                    <Edit2 size={14} />
+                                                </button>
+                                                <button
+                                                    onClick={() => handleCancelOrder(order.id)}
+                                                    className="px-3 py-2 bg-red-100 text-red-600 rounded-lg text-sm font-medium hover:bg-red-200 transition-colors"
+                                                >
+                                                    Cancel
+                                                </button>
+                                            </div>
+                                        )}
+                                    </div>
+                                ))}
+                            </div>
+                        )}
+                    </div>
+                )}
+
                 {activeTab === 'analytics' && (
                     <div>
                         {/* Analytics Header with Date Picker */}
@@ -1290,6 +2037,9 @@ const AdminPage = () => {
                                             <th className="px-6 py-4 text-left text-xs font-semibold text-gray-700 uppercase tracking-wider">
                                                 Status
                                             </th>
+                                            <th className="px-6 py-4 text-left text-xs font-semibold text-gray-700 uppercase tracking-wider">
+                                                Actions
+                                            </th>
                                         </tr>
                                     </thead>
                                     <tbody className="bg-white divide-y divide-gray-200">
@@ -1305,13 +2055,12 @@ const AdminPage = () => {
                                                     <div className="text-sm font-bold text-gray-900">${payment.totalAmount.toFixed(2)}</div>
                                                 </td>
                                                 <td className="px-6 py-4">
-                                                    <span className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-lg ${
-                                                        payment.paymentMethod === 'card' 
-                                                            ? 'bg-blue-50 text-blue-700 border border-blue-200'
-                                                            : payment.paymentMethod === 'upi'
+                                                    <span className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-lg ${payment.paymentMethod === 'card'
+                                                        ? 'bg-blue-50 text-blue-700 border border-blue-200'
+                                                        : payment.paymentMethod === 'upi'
                                                             ? 'bg-purple-50 text-purple-700 border border-purple-200'
                                                             : 'bg-green-50 text-green-700 border border-green-200'
-                                                    }`}>
+                                                        }`}>
                                                         {payment.paymentMethod === 'card' && '💳'}
                                                         {payment.paymentMethod === 'upi' && '📱'}
                                                         {payment.paymentMethod === 'cash' && '💵'}
@@ -1333,6 +2082,16 @@ const AdminPage = () => {
                                                         </svg>
                                                         Paid
                                                     </span>
+                                                </td>
+                                                <td className="px-6 py-4">
+                                                    <button
+                                                        onClick={() => handleRefundPayment(payment.id, payment.totalAmount, payment.tableNumber)}
+                                                        className="flex items-center gap-1.5 px-3 py-1.5 bg-red-50 text-red-700 border border-red-200 rounded-lg text-xs font-medium hover:bg-red-100 transition-colors"
+                                                        title="Refund payment and cancel orders"
+                                                    >
+                                                        <X className="w-3 h-3" />
+                                                        Refund
+                                                    </button>
                                                 </td>
                                             </tr>
                                         ))}
@@ -1368,7 +2127,509 @@ const AdminPage = () => {
                 {activeTab === 'settings' && (
                     <div>
                         <h2 className="text-2xl font-bold text-gray-900 mb-6">Restaurant Settings</h2>
-                        
+
+                        {/* Restaurant Mode Selection */}
+                        <div className="bg-white rounded-xl shadow-lg border border-gray-200 p-6 mb-6">
+                            <div className="flex items-center gap-3 mb-6">
+                                <div className="w-10 h-10 bg-orange-100 rounded-lg flex items-center justify-center">
+                                    <span className="text-2xl">🍽️</span>
+                                </div>
+                                <div>
+                                    <h3 className="text-lg font-bold text-gray-900">Restaurant Mode</h3>
+                                    <p className="text-sm text-gray-600">Choose how you want to identify customers</p>
+                                </div>
+                            </div>
+
+                            <div className="space-y-4">
+                                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                                    {/* Table Service Mode */}
+                                    <button
+                                        onClick={() => setRestaurantMode('table')}
+                                        className={`p-4 border-2 rounded-xl transition-all ${
+                                            restaurantMode === 'table'
+                                                ? 'border-orange-500 bg-orange-50'
+                                                : 'border-gray-200 hover:border-gray-300'
+                                        }`}
+                                    >
+                                        <div className="flex items-start gap-3">
+                                            <div className={`w-5 h-5 rounded-full border-2 flex items-center justify-center mt-0.5 ${
+                                                restaurantMode === 'table'
+                                                    ? 'border-orange-500 bg-orange-500'
+                                                    : 'border-gray-300'
+                                            }`}>
+                                                {restaurantMode === 'table' && (
+                                                    <div className="w-2 h-2 bg-white rounded-full"></div>
+                                                )}
+                                            </div>
+                                            <div className="flex-1 text-left">
+                                                <div className="font-semibold text-gray-900 mb-1">Table Service</div>
+                                                <div className="text-sm text-gray-600">
+                                                    Orders are identified by table numbers. Best for dine-in restaurants.
+                                                </div>
+                                            </div>
+                                        </div>
+                                    </button>
+
+                                    {/* Food Truck Mode */}
+                                    <button
+                                        onClick={() => setRestaurantMode('foodtruck')}
+                                        className={`p-4 border-2 rounded-xl transition-all ${
+                                            restaurantMode === 'foodtruck'
+                                                ? 'border-orange-500 bg-orange-50'
+                                                : 'border-gray-200 hover:border-gray-300'
+                                        }`}
+                                    >
+                                        <div className="flex items-start gap-3">
+                                            <div className={`w-5 h-5 rounded-full border-2 flex items-center justify-center mt-0.5 ${
+                                                restaurantMode === 'foodtruck'
+                                                    ? 'border-orange-500 bg-orange-500'
+                                                    : 'border-gray-300'
+                                            }`}>
+                                                {restaurantMode === 'foodtruck' && (
+                                                    <div className="w-2 h-2 bg-white rounded-full"></div>
+                                                )}
+                                            </div>
+                                            <div className="flex-1 text-left">
+                                                <div className="font-semibold text-gray-900 mb-1">Food Truck Mode</div>
+                                                <div className="text-sm text-gray-600">
+                                                    Orders are identified by customer names. Best for food trucks and takeaway.
+                                                </div>
+                                            </div>
+                                        </div>
+                                    </button>
+                                </div>
+
+                                <div className="bg-blue-50 border border-blue-200 rounded-lg p-3">
+                                    <p className="text-sm text-blue-800">
+                                        <strong>Note:</strong> Changing the mode will affect how new orders are created. Existing orders will remain unchanged.
+                                    </p>
+                                </div>
+                            </div>
+                        </div>
+
+                        {/* Billing Control */}
+                        <div className="bg-white rounded-xl shadow-lg border border-gray-200 p-6 mb-6">
+                            <div className="flex items-center gap-3 mb-6">
+                                <div className="w-10 h-10 bg-orange-100 rounded-lg flex items-center justify-center">
+                                    <span className="text-2xl">💳</span>
+                                </div>
+                                <div>
+                                    <h3 className="text-lg font-bold text-gray-900">Billing Control</h3>
+                                    <p className="text-sm text-gray-600">Enable or disable online payment functionality</p>
+                                </div>
+                            </div>
+
+                            <div className="space-y-4">
+                                <div className="flex items-center justify-between p-4 bg-gray-50 rounded-lg">
+                                    <div className="flex-1">
+                                        <div className="font-semibold text-gray-900 mb-1">Enable Online Billing</div>
+                                        <div className="text-sm text-gray-600">
+                                            Allow customers to pay their bills online through the menu page
+                                        </div>
+                                    </div>
+                                    <button
+                                        onClick={() => setBillingEnabled(!billingEnabled)}
+                                        className={`relative inline-flex h-8 w-14 items-center rounded-full transition-colors ${
+                                            billingEnabled ? 'bg-green-500' : 'bg-gray-300'
+                                        }`}
+                                    >
+                                        <span
+                                            className={`inline-block h-6 w-6 transform rounded-full bg-white transition-transform shadow-sm ${
+                                                billingEnabled ? 'translate-x-7' : 'translate-x-1'
+                                            }`}
+                                        />
+                                    </button>
+                                </div>
+
+                                <div className={`p-3 rounded-lg border ${
+                                    billingEnabled
+                                        ? 'bg-green-50 border-green-200'
+                                        : 'bg-yellow-50 border-yellow-200'
+                                }`}>
+                                    <p className={`text-sm ${
+                                        billingEnabled ? 'text-green-800' : 'text-yellow-800'
+                                    }`}>
+                                        {billingEnabled ? (
+                                            <>
+                                                <strong>✓ Billing Enabled:</strong> Customers can view and pay their bills online using card, UPI, or cash payment options.
+                                            </>
+                                        ) : (
+                                            <>
+                                                <strong>⚠ Billing Disabled:</strong> Customers will be directed to pay at the counter. Online payment options will be hidden.
+                                            </>
+                                        )}
+                                    </p>
+                                </div>
+                            </div>
+                        </div>
+
+                        {/* Payment Before Order */}
+                        <div className="bg-white rounded-xl shadow-lg border border-gray-200 p-6 mb-6">
+                            <div className="flex items-center gap-3 mb-6">
+                                <div className="w-10 h-10 bg-orange-100 rounded-lg flex items-center justify-center">
+                                    <span className="text-2xl">💰</span>
+                                </div>
+                                <div>
+                                    <h3 className="text-lg font-bold text-gray-900">Payment Before Order</h3>
+                                    <p className="text-sm text-gray-600">Require customers to pay before placing orders</p>
+                                </div>
+                            </div>
+
+                            <div className="space-y-4">
+                                <div className="flex items-center justify-between p-4 bg-gray-50 rounded-lg">
+                                    <div className="flex-1">
+                                        <div className="font-semibold text-gray-900 mb-1">Enable Payment First</div>
+                                        <div className="text-sm text-gray-600">
+                                            Customers must pay before their order is sent to the kitchen
+                                        </div>
+                                    </div>
+                                    <button
+                                        onClick={() => setPaymentBeforeOrder(!paymentBeforeOrder)}
+                                        className={`relative inline-flex h-8 w-14 items-center rounded-full transition-colors ${
+                                            paymentBeforeOrder ? 'bg-green-500' : 'bg-gray-300'
+                                        }`}
+                                    >
+                                        <span
+                                            className={`inline-block h-6 w-6 transform rounded-full bg-white transition-transform shadow-sm ${
+                                                paymentBeforeOrder ? 'translate-x-7' : 'translate-x-1'
+                                            }`}
+                                        />
+                                    </button>
+                                </div>
+
+                                <div className={`p-3 rounded-lg border ${
+                                    paymentBeforeOrder
+                                        ? 'bg-blue-50 border-blue-200'
+                                        : 'bg-gray-50 border-gray-200'
+                                }`}>
+                                    <p className={`text-sm ${
+                                        paymentBeforeOrder ? 'text-blue-800' : 'text-gray-600'
+                                    }`}>
+                                        {paymentBeforeOrder ? (
+                                            <>
+                                                <strong>✓ Payment First Enabled:</strong> Customers will be prompted to pay when they place an order. Orders are only sent to the kitchen after successful payment.
+                                            </>
+                                        ) : (
+                                            <>
+                                                <strong>Standard Flow:</strong> Customers order first and pay later at the end of their meal.
+                                            </>
+                                        )}
+                                    </p>
+                                </div>
+                            </div>
+                        </div>
+
+                        {/* Menu Customization */}
+                        <div className="bg-white rounded-xl shadow-lg border border-gray-200 p-6 mb-6">
+                            <div className="flex items-center gap-3 mb-6">
+                                <div className="w-10 h-10 bg-orange-100 rounded-lg flex items-center justify-center">
+                                    <span className="text-2xl">🎨</span>
+                                </div>
+                                <div>
+                                    <h3 className="text-lg font-bold text-gray-900">Menu Customization</h3>
+                                    <p className="text-sm text-gray-600">Customize your menu's appearance and branding</p>
+                                </div>
+                            </div>
+
+                            {subscriptionInfo && !subscriptionInfo.plan.limits.customization && (
+                                <div className="bg-yellow-50 border border-yellow-200 rounded-lg p-4 mb-4">
+                                    <p className="text-sm text-yellow-800">
+                                        <strong>⚠ Menu customization is not available in your current plan.</strong> Upgrade to Pro or Enterprise to customize your menu theme.
+                                    </p>
+                                </div>
+                            )}
+
+                            <div className={`space-y-4 ${subscriptionInfo && !subscriptionInfo.plan.limits.customization ? 'opacity-50 pointer-events-none' : ''}`}>
+                                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                                    <div>
+                                        <label className="block text-sm font-semibold text-gray-700 mb-2">Primary Color</label>
+                                        <div className="flex gap-2">
+                                            <input
+                                                type="color"
+                                                value={themePrimary}
+                                                onChange={(e) => setThemePrimary(e.target.value)}
+                                                className="w-16 h-12 rounded-lg border border-gray-300 cursor-pointer"
+                                            />
+                                            <input
+                                                type="text"
+                                                value={themePrimary}
+                                                onChange={(e) => setThemePrimary(e.target.value)}
+                                                className="flex-1 px-4 py-2 border border-gray-200 rounded-lg focus:ring-2 focus:ring-orange-500 focus:border-transparent transition-all"
+                                                placeholder="#FF6B35"
+                                            />
+                                        </div>
+                                        <p className="text-xs text-gray-500 mt-1">Main brand color for buttons and accents</p>
+                                    </div>
+
+                                    <div>
+                                        <label className="block text-sm font-semibold text-gray-700 mb-2">Accent Color</label>
+                                        <div className="flex gap-2">
+                                            <input
+                                                type="color"
+                                                value={themeAccent}
+                                                onChange={(e) => setThemeAccent(e.target.value)}
+                                                className="w-16 h-12 rounded-lg border border-gray-300 cursor-pointer"
+                                            />
+                                            <input
+                                                type="text"
+                                                value={themeAccent}
+                                                onChange={(e) => setThemeAccent(e.target.value)}
+                                                className="flex-1 px-4 py-2 border border-gray-200 rounded-lg focus:ring-2 focus:ring-orange-500 focus:border-transparent transition-all"
+                                                placeholder="#F7931E"
+                                            />
+                                        </div>
+                                        <p className="text-xs text-gray-500 mt-1">Secondary color for highlights</p>
+                                    </div>
+                                </div>
+
+                                {/* Theme Preview */}
+                                <div className="border-2 border-gray-200 rounded-lg p-4">
+                                    <div className="text-sm font-semibold text-gray-700 mb-3">Preview</div>
+                                    <div className="space-y-3">
+                                        <div 
+                                            className="px-4 py-2 rounded-lg text-white font-semibold text-center"
+                                            style={{ backgroundColor: themePrimary }}
+                                        >
+                                            Primary Button
+                                        </div>
+                                        <div 
+                                            className="px-4 py-2 rounded-lg text-white font-semibold text-center"
+                                            style={{ backgroundColor: themeAccent }}
+                                        >
+                                            Accent Button
+                                        </div>
+                                        <div className="flex gap-2">
+                                            <div 
+                                                className="flex-1 h-20 rounded-lg"
+                                                style={{ backgroundColor: themePrimary, opacity: 0.1 }}
+                                            />
+                                            <div 
+                                                className="flex-1 h-20 rounded-lg"
+                                                style={{ backgroundColor: themeAccent, opacity: 0.1 }}
+                                            />
+                                        </div>
+                                    </div>
+                                </div>
+
+                                <button
+                                    onClick={handleSaveTheme}
+                                    disabled={savingTheme}
+                                    className="w-full px-6 py-3 bg-gradient-to-r from-orange-500 to-orange-600 hover:from-orange-600 hover:to-orange-700 disabled:from-gray-400 disabled:to-gray-400 text-white rounded-xl transition-all font-semibold shadow-lg"
+                                >
+                                    {savingTheme ? 'Saving Theme...' : 'Save Theme Colors'}
+                                </button>
+                            </div>
+                        </div>
+
+                        {/* Subscription Management */}
+                        <div className="bg-white rounded-xl shadow-lg border border-gray-200 p-6 mb-6">
+                            <div className="flex items-center gap-3 mb-6">
+                                <div className="w-10 h-10 bg-orange-100 rounded-lg flex items-center justify-center">
+                                    <span className="text-2xl">💎</span>
+                                </div>
+                                <div>
+                                    <h3 className="text-lg font-bold text-gray-900">Subscription Plan</h3>
+                                    <p className="text-sm text-gray-600">Manage your subscription and view usage limits</p>
+                                </div>
+                            </div>
+
+                            {subscriptionInfo ? (
+                                <div className="space-y-4">
+                                    {/* Current Plan */}
+                                    <div className="p-4 bg-gradient-to-r from-orange-50 to-orange-100 rounded-lg border border-orange-200">
+                                        <div className="flex items-center justify-between mb-3">
+                                            <div>
+                                                <div className="text-lg font-bold text-gray-900">{subscriptionInfo.plan.name}</div>
+                                                <div className="text-sm text-gray-600">
+                                                    {subscriptionInfo.plan.price === 0 ? 'Free Forever' : `₹${subscriptionInfo.plan.price}/month`}
+                                                </div>
+                                            </div>
+                                            {subscriptionInfo.plan.id !== 'free' && (
+                                                <div className="px-3 py-1 bg-green-500 text-white text-xs font-semibold rounded-full">
+                                                    Active
+                                                </div>
+                                            )}
+                                        </div>
+                                        
+                                        {/* Usage Stats */}
+                                        <div className="grid grid-cols-1 md:grid-cols-3 gap-3 mt-4">
+                                            <div className="bg-white rounded-lg p-3">
+                                                <div className="text-xs text-gray-600 mb-1">Menu Items</div>
+                                                <div className="text-lg font-bold text-gray-900">
+                                                    {subscriptionInfo.usage.menuItems} / {subscriptionInfo.plan.limits.menuItems === -1 ? '∞' : subscriptionInfo.plan.limits.menuItems}
+                                                </div>
+                                                <div className="w-full bg-gray-200 rounded-full h-2 mt-2">
+                                                    <div 
+                                                        className={`h-2 rounded-full ${
+                                                            subscriptionInfo.plan.limits.menuItems === -1 ? 'bg-green-500' :
+                                                            (subscriptionInfo.usage.menuItems / subscriptionInfo.plan.limits.menuItems) >= 0.9 ? 'bg-red-500' :
+                                                            (subscriptionInfo.usage.menuItems / subscriptionInfo.plan.limits.menuItems) >= 0.7 ? 'bg-yellow-500' :
+                                                            'bg-green-500'
+                                                        }`}
+                                                        style={{ 
+                                                            width: subscriptionInfo.plan.limits.menuItems === -1 ? '100%' : 
+                                                            `${Math.min((subscriptionInfo.usage.menuItems / subscriptionInfo.plan.limits.menuItems) * 100, 100)}%` 
+                                                        }}
+                                                    />
+                                                </div>
+                                            </div>
+                                            
+                                            <div className="bg-white rounded-lg p-3">
+                                                <div className="text-xs text-gray-600 mb-1">QR Codes</div>
+                                                <div className="text-lg font-bold text-gray-900">
+                                                    {subscriptionInfo.usage.qrCodes} / {subscriptionInfo.plan.limits.qrCodes === -1 ? '∞' : subscriptionInfo.plan.limits.qrCodes}
+                                                </div>
+                                                <div className="w-full bg-gray-200 rounded-full h-2 mt-2">
+                                                    <div 
+                                                        className={`h-2 rounded-full ${
+                                                            subscriptionInfo.plan.limits.qrCodes === -1 ? 'bg-green-500' :
+                                                            (subscriptionInfo.usage.qrCodes / subscriptionInfo.plan.limits.qrCodes) >= 0.9 ? 'bg-red-500' :
+                                                            (subscriptionInfo.usage.qrCodes / subscriptionInfo.plan.limits.qrCodes) >= 0.7 ? 'bg-yellow-500' :
+                                                            'bg-green-500'
+                                                        }`}
+                                                        style={{ 
+                                                            width: subscriptionInfo.plan.limits.qrCodes === -1 ? '100%' : 
+                                                            `${Math.min((subscriptionInfo.usage.qrCodes / subscriptionInfo.plan.limits.qrCodes) * 100, 100)}%` 
+                                                        }}
+                                                    />
+                                                </div>
+                                            </div>
+                                            
+                                            <div className="bg-white rounded-lg p-3">
+                                                <div className="text-xs text-gray-600 mb-1">Employees</div>
+                                                <div className="text-lg font-bold text-gray-900">
+                                                    {subscriptionInfo.usage.employees} / {subscriptionInfo.plan.limits.employees === -1 ? '∞' : subscriptionInfo.plan.limits.employees}
+                                                </div>
+                                                <div className="w-full bg-gray-200 rounded-full h-2 mt-2">
+                                                    <div 
+                                                        className={`h-2 rounded-full ${
+                                                            subscriptionInfo.plan.limits.employees === -1 ? 'bg-green-500' :
+                                                            subscriptionInfo.plan.limits.employees === 0 ? 'bg-gray-300' :
+                                                            (subscriptionInfo.usage.employees / subscriptionInfo.plan.limits.employees) >= 0.9 ? 'bg-red-500' :
+                                                            (subscriptionInfo.usage.employees / subscriptionInfo.plan.limits.employees) >= 0.7 ? 'bg-yellow-500' :
+                                                            'bg-green-500'
+                                                        }`}
+                                                        style={{ 
+                                                            width: subscriptionInfo.plan.limits.employees === -1 ? '100%' : 
+                                                            subscriptionInfo.plan.limits.employees === 0 ? '0%' :
+                                                            `${Math.min((subscriptionInfo.usage.employees / subscriptionInfo.plan.limits.employees) * 100, 100)}%` 
+                                                        }}
+                                                    />
+                                                </div>
+                                            </div>
+                                        </div>
+                                    </div>
+
+                                    {/* Upgrade Options */}
+                                    {subscriptionInfo.plan.id === 'free' && (
+                                        <div className="bg-blue-50 border border-blue-200 rounded-lg p-4">
+                                            <p className="text-sm text-blue-800 mb-3">
+                                                <strong>Upgrade to unlock more features:</strong> More menu items, QR codes, billing, kitchen dashboard, and employee management.
+                                            </p>
+                                            <button
+                                                onClick={() => setActiveTab('payments')}
+                                                className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-sm font-semibold transition-colors"
+                                            >
+                                                View Plans & Upgrade
+                                            </button>
+                                        </div>
+                                    )}
+                                </div>
+                            ) : (
+                                <div className="text-center py-8">
+                                    <div className="w-12 h-12 border-4 border-orange-500 border-t-transparent rounded-full animate-spin mx-auto mb-4" />
+                                    <p className="text-gray-600">Loading subscription info...</p>
+                                </div>
+                            )}
+                        </div>
+
+                        {/* Employee Management */}
+                        <div className="bg-white rounded-xl shadow-lg border border-gray-200 p-6 mb-6">
+                            <div className="flex items-center justify-between mb-6">
+                                <div className="flex items-center gap-3">
+                                    <div className="w-10 h-10 bg-orange-100 rounded-lg flex items-center justify-center">
+                                        <span className="text-2xl">👥</span>
+                                    </div>
+                                    <div>
+                                        <h3 className="text-lg font-bold text-gray-900">Employee Management</h3>
+                                        <p className="text-sm text-gray-600">Add and manage staff members</p>
+                                    </div>
+                                </div>
+                                <button
+                                    onClick={() => setShowAddEmployeeModal(true)}
+                                    disabled={subscriptionInfo && subscriptionInfo.plan.limits.employees !== -1 && subscriptionInfo.usage.employees >= subscriptionInfo.plan.limits.employees}
+                                    className="flex items-center gap-2 px-4 py-2 bg-gradient-to-r from-orange-500 to-orange-600 hover:from-orange-600 hover:to-orange-700 disabled:from-gray-400 disabled:to-gray-400 text-white rounded-lg transition-all font-semibold shadow-md text-sm"
+                                >
+                                    <Plus className="w-4 h-4" />
+                                    Add Employee
+                                </button>
+                            </div>
+
+                            {employees.length > 0 ? (
+                                <div className="space-y-3">
+                                    {employees.map((member) => (
+                                        <div key={member.id} className="flex items-center justify-between p-4 bg-gray-50 rounded-lg border border-gray-200">
+                                            <div className="flex items-center gap-3">
+                                                <div className="w-10 h-10 bg-orange-100 rounded-full flex items-center justify-center">
+                                                    <span className="text-lg font-semibold text-orange-600">
+                                                        {member.user.name.charAt(0).toUpperCase()}
+                                                    </span>
+                                                </div>
+                                                <div>
+                                                    <div className="font-semibold text-gray-900">{member.user.name}</div>
+                                                    <div className="text-sm text-gray-600">{member.user.email}</div>
+                                                </div>
+                                            </div>
+                                            <div className="flex items-center gap-3">
+                                                <span className={`px-3 py-1 rounded-full text-xs font-semibold ${
+                                                    member.role === 'OWNER' ? 'bg-purple-100 text-purple-700' :
+                                                    member.role === 'MANAGER' ? 'bg-blue-100 text-blue-700' :
+                                                    member.role === 'KITCHEN' ? 'bg-green-100 text-green-700' :
+                                                    'bg-gray-100 text-gray-700'
+                                                }`}>
+                                                    {member.role}
+                                                </span>
+                                                {member.role !== 'OWNER' && (
+                                                    <button
+                                                        onClick={() => handleRemoveEmployee(member.id)}
+                                                        className="p-2 text-red-600 hover:bg-red-50 rounded-lg transition-colors"
+                                                    >
+                                                        <Trash2 className="w-4 h-4" />
+                                                    </button>
+                                                )}
+                                            </div>
+                                        </div>
+                                    ))}
+                                </div>
+                            ) : (
+                                <div className="text-center py-8 text-gray-500">
+                                    <p>No employees added yet</p>
+                                </div>
+                            )}
+
+                            {subscriptionInfo && subscriptionInfo.plan.limits.employees === 0 && (
+                                <div className="mt-4 bg-yellow-50 border border-yellow-200 rounded-lg p-3">
+                                    <p className="text-sm text-yellow-800">
+                                        <strong>⚠ Employee management is not available in the Free plan.</strong> Upgrade to add staff members.
+                                    </p>
+                                </div>
+                            )}
+                        </div>
+
+                        {/* Save Settings Button */}
+                        <div className="bg-white rounded-xl shadow-lg border border-gray-200 p-6 mb-6">
+                            <div className="flex justify-end">
+                                <button
+                                    onClick={handleUpdateRestaurantSettings}
+                                    disabled={savingSettings}
+                                    className="flex items-center gap-2 px-6 py-3 bg-gradient-to-r from-orange-500 to-orange-600 hover:from-orange-600 hover:to-orange-700 disabled:from-gray-400 disabled:to-gray-400 text-white rounded-xl transition-all font-semibold shadow-lg"
+                                >
+                                    <Save className="w-4 h-4" />
+                                    {savingSettings ? 'Saving...' : 'Save Restaurant Settings'}
+                                </button>
+                            </div>
+                        </div>
+
                         {/* Logo Upload Section */}
                         <div className="bg-white rounded-xl shadow-lg border border-gray-200 p-6 mb-6">
                             <div className="flex items-center gap-3 mb-6">
@@ -1409,7 +2670,7 @@ const AdminPage = () => {
                                         onChange={handleLogoUpload}
                                         className="hidden"
                                     />
-                                    
+
                                     <div className="flex gap-3">
                                         <button
                                             onClick={() => fileInputRef.current?.click()}
@@ -1448,7 +2709,7 @@ const AdminPage = () => {
                                 </div>
                             </div>
                         </div>
-                        
+
                         {/* API Key Management */}
                         <div className="bg-white rounded-xl shadow-lg border border-gray-200 p-6 mb-6">
                             <div className="flex items-center gap-3 mb-6">
@@ -1706,6 +2967,31 @@ const AdminPage = () => {
                                 </div>
                             </div>
 
+                            {/* Alternative Item Selector */}
+                            <div className="mt-4 p-4 bg-orange-50 border border-orange-200 rounded-lg">
+                                <label className="block text-sm font-semibold text-orange-700 mb-2">
+                                    💡 Alternative Item (shown when unavailable)
+                                </label>
+                                <select
+                                    value={itemForm.alternativeItemId}
+                                    onChange={(e) => setItemForm({ ...itemForm, alternativeItemId: e.target.value })}
+                                    className="w-full px-4 py-3 border border-orange-200 rounded-lg focus:ring-2 focus:ring-orange-500 focus:border-transparent transition-all bg-white"
+                                >
+                                    <option value="">No alternative</option>
+                                    {(restaurant?.menuItems || [])
+                                        .filter((mi: MenuItem) => mi.id !== editingItem?.id)
+                                        .map((mi: MenuItem) => (
+                                            <option key={mi.id} value={mi.id}>
+                                                {mi.emoji || '🍽️'} {mi.name} - ₹{mi.price}
+                                            </option>
+                                        ))
+                                    }
+                                </select>
+                                <p className="text-xs text-orange-600 mt-2">
+                                    When this item is marked unavailable, customers will see the alternative suggestion.
+                                </p>
+                            </div>
+
                             <div className="flex justify-end gap-3 mt-6 pt-6 border-t border-gray-200">
                                 <button
                                     onClick={() => {
@@ -1793,6 +3079,357 @@ const AdminPage = () => {
                         </div>
                     </div>
                 </div>
+            )}
+
+            {/* Add Order Modal */}
+            {showAddOrderModal && (
+                <div className="fixed inset-0 bg-black/50 backdrop-blur-sm flex items-center justify-center z-50 p-4">
+                    <div className="bg-white rounded-2xl shadow-2xl max-w-2xl w-full max-h-[90vh] overflow-hidden">
+                        <div className="p-6 border-b bg-gradient-to-r from-orange-50 to-white">
+                            <div className="flex justify-between items-center">
+                                <h2 className="text-xl font-bold text-gray-900 flex items-center gap-2">
+                                    <ShoppingCart className="text-orange-500" size={24} />
+                                    Add Order for Table
+                                </h2>
+                                <button
+                                    onClick={() => {
+                                        setShowAddOrderModal(false);
+                                        setSelectedTable('');
+                                        setOrderItems(new Map());
+                                        setAddOrderSearchTerm('');
+                                    }}
+                                    className="p-2 hover:bg-gray-100 rounded-full transition-colors"
+                                >
+                                    <X size={20} />
+                                </button>
+                            </div>
+                        </div>
+
+                        <div className="p-6 overflow-y-auto max-h-[calc(90vh-180px)]">
+                            {/* Table Selector */}
+                            <div className="mb-6">
+                                <label className="block text-sm font-medium text-gray-700 mb-2">
+                                    Select Table
+                                </label>
+                                <select
+                                    value={selectedTable}
+                                    onChange={(e) => setSelectedTable(e.target.value)}
+                                    className="w-full px-4 py-2.5 border border-gray-200 rounded-xl focus:ring-2 focus:ring-orange-500 focus:border-orange-500"
+                                >
+                                    <option value="">Choose a table...</option>
+                                    {tables.map((table) => (
+                                        <option key={table.id} value={table.number}>
+                                            Table {table.number}
+                                        </option>
+                                    ))}
+                                </select>
+                            </div>
+
+                            {/* Item Search */}
+                            <div className="mb-4">
+                                <label className="block text-sm font-medium text-gray-700 mb-2">
+                                    Add Items
+                                </label>
+                                <input
+                                    type="text"
+                                    placeholder="Search menu items..."
+                                    value={addOrderSearchTerm}
+                                    onChange={(e) => setAddOrderSearchTerm(e.target.value)}
+                                    className="w-full px-4 py-2.5 border border-gray-200 rounded-xl focus:ring-2 focus:ring-orange-500 focus:border-orange-500"
+                                />
+                            </div>
+
+                            {/* Menu Items Grid */}
+                            <div className="grid grid-cols-2 gap-3 mb-6 max-h-48 overflow-y-auto bg-gray-50 p-3 rounded-xl">
+                                {restaurant?.menuItems
+                                    ?.filter((item: MenuItem) =>
+                                        item.isAvailable &&
+                                        item.name.toLowerCase().includes(addOrderSearchTerm.toLowerCase())
+                                    )
+                                    .map((item: MenuItem) => (
+                                        <button
+                                            key={item.id}
+                                            onClick={() => handleAddOrderItem(item)}
+                                            className="flex items-center gap-2 p-2 bg-white rounded-lg border hover:border-orange-300 hover:bg-orange-50 transition-colors text-left"
+                                        >
+                                            <span className="text-xl">{item.emoji || '🍽️'}</span>
+                                            <div className="flex-1 min-w-0">
+                                                <p className="text-sm font-medium text-gray-800 truncate">{item.name}</p>
+                                                <p className="text-xs text-gray-500">₹{item.price}</p>
+                                            </div>
+                                            <Plus size={16} className="text-orange-500 flex-shrink-0" />
+                                        </button>
+                                    ))}
+                            </div>
+
+                            {/* Selected Items */}
+                            {orderItems.size > 0 && (
+                                <div className="border-t pt-4">
+                                    <h4 className="font-semibold text-gray-800 mb-3">Order Items</h4>
+                                    <div className="space-y-2">
+                                        {Array.from(orderItems.values()).map((item) => (
+                                            <div key={item.id} className="flex items-center justify-between bg-gray-50 p-3 rounded-lg">
+                                                <span className="font-medium text-gray-800">{item.name}</span>
+                                                <div className="flex items-center gap-3">
+                                                    <button
+                                                        onClick={() => handleUpdateOrderItemQuantity(item.id, -1)}
+                                                        className="w-7 h-7 bg-gray-200 rounded-full flex items-center justify-center hover:bg-gray-300"
+                                                    >
+                                                        <Minus size={14} />
+                                                    </button>
+                                                    <span className="font-semibold w-6 text-center">{item.quantity}</span>
+                                                    <button
+                                                        onClick={() => handleUpdateOrderItemQuantity(item.id, 1)}
+                                                        className="w-7 h-7 bg-orange-100 text-orange-600 rounded-full flex items-center justify-center hover:bg-orange-200"
+                                                    >
+                                                        <Plus size={14} />
+                                                    </button>
+                                                    <span className="text-gray-600 w-20 text-right">₹{(item.price * item.quantity).toFixed(2)}</span>
+                                                </div>
+                                            </div>
+                                        ))}
+                                    </div>
+                                    <div className="mt-4 pt-3 border-t flex justify-between font-bold text-lg">
+                                        <span>Total</span>
+                                        <span>₹{Array.from(orderItems.values()).reduce((sum, item) => sum + item.price * item.quantity, 0).toFixed(2)}</span>
+                                    </div>
+                                </div>
+                            )}
+                        </div>
+
+                        {/* Modal Footer */}
+                        <div className="p-6 border-t bg-gray-50 flex justify-end gap-3">
+                            <button
+                                onClick={() => {
+                                    setShowAddOrderModal(false);
+                                    setSelectedTable('');
+                                    setOrderItems(new Map());
+                                }}
+                                className="px-6 py-2.5 text-gray-700 bg-gray-100 hover:bg-gray-200 rounded-lg transition-colors font-medium"
+                            >
+                                Cancel
+                            </button>
+                            <button
+                                onClick={handleCreateAdminOrder}
+                                disabled={!selectedTable || orderItems.size === 0 || creatingOrder}
+                                className="flex items-center gap-2 px-6 py-2.5 bg-orange-500 hover:bg-orange-600 disabled:bg-gray-300 disabled:cursor-not-allowed text-white rounded-lg transition-colors font-medium shadow-sm"
+                            >
+                                {creatingOrder ? (
+                                    <div className="animate-spin rounded-full h-4 w-4 border-b-2 border-white"></div>
+                                ) : (
+                                    <ShoppingCart size={18} />
+                                )}
+                                Create Order
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            )}
+
+            {/* Edit Order Modal */}
+            {showEditOrderModal && editingOrder && (
+                <div className="fixed inset-0 bg-black/50 backdrop-blur-sm flex items-center justify-center z-50 p-4">
+                    <div className="bg-white rounded-2xl shadow-2xl max-w-2xl w-full max-h-[90vh] overflow-hidden">
+                        <div className="p-6 border-b bg-gradient-to-r from-blue-50 to-white">
+                            <div className="flex justify-between items-center">
+                                <h2 className="text-xl font-bold text-gray-900 flex items-center gap-2">
+                                    <Edit2 className="text-blue-500" size={24} />
+                                    Edit Order - Table {editingOrder.tableNumberSnapshot}
+                                </h2>
+                                <button
+                                    onClick={() => {
+                                        setShowEditOrderModal(false);
+                                        setEditingOrder(null);
+                                        setEditOrderItems(new Map());
+                                    }}
+                                    className="p-2 hover:bg-gray-100 rounded-full transition-colors"
+                                >
+                                    <X size={20} />
+                                </button>
+                            </div>
+                        </div>
+
+                        <div className="p-6 overflow-y-auto max-h-[calc(90vh-180px)]">
+                            {/* Current Items */}
+                            <div className="mb-6">
+                                <h4 className="font-semibold text-gray-800 mb-3">Order Items</h4>
+                                <div className="space-y-2">
+                                    {Array.from(editOrderItems.values()).map((item) => (
+                                        <div key={item.id} className="flex items-center justify-between bg-gray-50 p-3 rounded-lg">
+                                            <span className="font-medium text-gray-800">{item.nameSnapshot}</span>
+                                            <div className="flex items-center gap-3">
+                                                <button 
+                                                    onClick={() => handleEditUpdateQuantity(item.id, -1)} 
+                                                    className="w-7 h-7 bg-gray-200 rounded-full flex items-center justify-center hover:bg-gray-300"
+                                                >
+                                                    <Minus size={14} />
+                                                </button>
+                                                <span className="font-semibold w-6 text-center">{item.quantity}</span>
+                                                <button 
+                                                    onClick={() => handleEditUpdateQuantity(item.id, 1)} 
+                                                    className="w-7 h-7 bg-blue-100 text-blue-600 rounded-full flex items-center justify-center hover:bg-blue-200"
+                                                >
+                                                    <Plus size={14} />
+                                                </button>
+                                                <span className="text-gray-600 w-20 text-right">₹{(item.priceSnapshot * item.quantity).toFixed(2)}</span>
+                                            </div>
+                                        </div>
+                                    ))}
+                                </div>
+                                <div className="mt-4 pt-3 border-t flex justify-between font-bold text-lg">
+                                    <span>Total</span>
+                                    <span>₹{Array.from(editOrderItems.values()).reduce((sum, item) => sum + item.priceSnapshot * item.quantity, 0).toFixed(2)}</span>
+                                </div>
+                            </div>
+
+                            {/* Add More Items */}
+                            <div className="border-t pt-4">
+                                <label className="block text-sm font-medium text-gray-700 mb-2">Add More Items</label>
+                                <input
+                                    type="text"
+                                    placeholder="Search menu items..."
+                                    value={addOrderSearchTerm}
+                                    onChange={(e) => setAddOrderSearchTerm(e.target.value)}
+                                    className="w-full px-4 py-2.5 border border-gray-200 rounded-xl focus:ring-2 focus:ring-blue-500 mb-3"
+                                />
+                                <div className="grid grid-cols-2 gap-3 max-h-48 overflow-y-auto bg-gray-50 p-3 rounded-xl">
+                                    {restaurant?.menuItems
+                                        .filter(item => item.isAvailable && item.name.toLowerCase().includes(addOrderSearchTerm.toLowerCase()))
+                                        .map(item => (
+                                            <button
+                                                key={item.id}
+                                                onClick={() => handleAddItemToEditOrder(item)}
+                                                className="flex items-center gap-2 p-2 bg-white rounded-lg border hover:border-blue-300 hover:bg-blue-50 transition-colors text-left"
+                                            >
+                                                <span className="text-xl">{item.emoji || '🍽️'}</span>
+                                                <div className="flex-1 min-w-0">
+                                                    <p className="text-sm font-medium text-gray-800 truncate">{item.name}</p>
+                                                    <p className="text-xs text-gray-500">₹{item.price}</p>
+                                                </div>
+                                                <Plus size={16} className="text-blue-500 flex-shrink-0" />
+                                            </button>
+                                        ))}
+                                </div>
+                            </div>
+                        </div>
+
+                        {/* Modal Footer */}
+                        <div className="p-6 border-t bg-gray-50 flex justify-end gap-3">
+                            <button
+                                onClick={() => {
+                                    setShowEditOrderModal(false);
+                                    setEditingOrder(null);
+                                    setEditOrderItems(new Map());
+                                }}
+                                className="px-6 py-2.5 text-gray-700 bg-gray-100 hover:bg-gray-200 rounded-lg transition-colors font-medium"
+                            >
+                                Cancel
+                            </button>
+                            <button
+                                onClick={handleUpdateOrder}
+                                disabled={editOrderItems.size === 0 || updatingOrder}
+                                className="flex items-center gap-2 px-6 py-2.5 bg-blue-500 hover:bg-blue-600 disabled:bg-gray-300 disabled:cursor-not-allowed text-white rounded-lg transition-colors font-medium shadow-sm"
+                            >
+                                {updatingOrder ? (
+                                    <div className="animate-spin rounded-full h-4 w-4 border-b-2 border-white"></div>
+                                ) : (
+                                    <Edit2 size={18} />
+                                )}
+                                Update Order
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            )}
+
+            {/* Add Employee Modal */}
+            {showAddEmployeeModal && (
+                <div className="fixed inset-0 bg-black/50 backdrop-blur-sm flex items-center justify-center z-50 p-4">
+                    <div className="bg-white rounded-2xl max-w-md w-full shadow-2xl">
+                        <div className="p-6">
+                            <div className="flex justify-between items-center mb-6">
+                                <h3 className="text-2xl font-bold text-gray-900">Add Employee</h3>
+                                <button
+                                    onClick={() => {
+                                        setShowAddEmployeeModal(false);
+                                        setEmployeeForm({ name: '', email: '', role: 'STAFF' });
+                                    }}
+                                    className="text-gray-400 hover:text-gray-600 transition-colors"
+                                >
+                                    <X className="w-6 h-6" />
+                                </button>
+                            </div>
+
+                            <div className="space-y-4">
+                                <div>
+                                    <label className="block text-sm font-semibold text-gray-700 mb-2">Name *</label>
+                                    <input
+                                        type="text"
+                                        value={employeeForm.name}
+                                        onChange={(e) => setEmployeeForm({ ...employeeForm, name: e.target.value })}
+                                        className="w-full px-4 py-3 border border-gray-200 rounded-lg focus:ring-2 focus:ring-orange-500 focus:border-transparent transition-all"
+                                        placeholder="John Doe"
+                                        required
+                                    />
+                                </div>
+
+                                <div>
+                                    <label className="block text-sm font-semibold text-gray-700 mb-2">Email *</label>
+                                    <input
+                                        type="email"
+                                        value={employeeForm.email}
+                                        onChange={(e) => setEmployeeForm({ ...employeeForm, email: e.target.value })}
+                                        className="w-full px-4 py-3 border border-gray-200 rounded-lg focus:ring-2 focus:ring-orange-500 focus:border-transparent transition-all"
+                                        placeholder="john@example.com"
+                                        required
+                                    />
+                                </div>
+
+                                <div>
+                                    <label className="block text-sm font-semibold text-gray-700 mb-2">Role *</label>
+                                    <select
+                                        value={employeeForm.role}
+                                        onChange={(e) => setEmployeeForm({ ...employeeForm, role: e.target.value })}
+                                        className="w-full px-4 py-3 border border-gray-200 rounded-lg focus:ring-2 focus:ring-orange-500 focus:border-transparent transition-all"
+                                    >
+                                        <option value="STAFF">Staff</option>
+                                        <option value="KITCHEN">Kitchen</option>
+                                        <option value="MANAGER">Manager</option>
+                                    </select>
+                                </div>
+
+                                <div className="bg-blue-50 border border-blue-200 rounded-lg p-3">
+                                    <p className="text-sm text-blue-800">
+                                        A temporary password will be generated and the employee can change it after first login.
+                                    </p>
+                                </div>
+                            </div>
+
+                            <div className="flex gap-3 mt-6">
+                                <button
+                                    onClick={() => {
+                                        setShowAddEmployeeModal(false);
+                                        setEmployeeForm({ name: '', email: '', role: 'STAFF' });
+                                    }}
+                                    className="flex-1 px-6 py-3 border border-gray-300 text-gray-700 rounded-xl hover:bg-gray-50 transition-all font-semibold"
+                                >
+                                    Cancel
+                                </button>
+                                <button
+                                    onClick={handleAddEmployee}
+                                    disabled={addingEmployee}
+                                    className="flex-1 px-6 py-3 bg-gradient-to-r from-orange-500 to-orange-600 hover:from-orange-600 hover:to-orange-700 disabled:from-gray-400 disabled:to-gray-400 text-white rounded-xl transition-all font-semibold shadow-lg"
+                                >
+                                    {addingEmployee ? 'Adding...' : 'Add Employee'}
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            )}
+
+            {activeTab === 'waiter-calls' && restaurant && (
+                <WaiterNotificationPanel restaurantId={restaurant.id} />
             )}
         </div>
     );

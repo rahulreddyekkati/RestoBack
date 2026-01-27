@@ -118,6 +118,43 @@ router.post('/:requestId/approve', async (req, res) => {
 });
 
 /**
+ * Decline cash payment request
+ * POST /api/cash-payments/:requestId/decline
+ */
+router.post('/:requestId/decline', async (req, res) => {
+  const { prisma, io } = req.app.locals;
+  
+  try {
+    const { requestId } = req.params;
+
+    const request = await prisma.cashPaymentRequest.update({
+      where: { id: requestId },
+      data: {
+        status: 'declined'
+      }
+    });
+
+    // Emit notification to customer
+    io.to(`session:${request.sessionId}`).emit('cash-payment-declined', {
+      requestId: request.id,
+      tableNumber: request.tableNumber
+    });
+
+    console.log(`❌ Cash payment declined: Table ${request.tableNumber}`);
+
+    res.json({
+      success: true,
+      request,
+      message: 'Payment request declined'
+    });
+
+  } catch (error) {
+    console.error('Error declining cash payment:', error);
+    res.status(500).json({ error: 'Failed to decline payment' });
+  }
+});
+
+/**
  * Complete cash payment
  * POST /api/cash-payments/:requestId/complete
  */

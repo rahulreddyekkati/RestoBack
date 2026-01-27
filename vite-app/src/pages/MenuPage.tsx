@@ -5,6 +5,7 @@ import { Search, X, MapPin, Star, Clock, Receipt, CreditCard, ClipboardList } fr
 import { formatCurrency } from '../lib/utils'
 import { getSpiceEmoji } from '../lib/foodEmojis'
 import toast, { Toaster } from 'react-hot-toast'
+import { io } from 'socket.io-client'
 import {
     createPaymentIntent,
     processStripeCardPayment,
@@ -15,6 +16,8 @@ import {
 import { detectLocation } from '../lib/locationUtils'
 import StripeCardElement from '../components/StripeCardElement'
 import RazorpayCheckout from '../components/RazorpayCheckout'
+import ChefInstructions from '../components/ChefInstructions'
+import CallWaiterButton from '../components/CallWaiterButton'
 import type { StripeCardElement as StripeCardElementType } from '@stripe/stripe-js'
 
 // Types
@@ -29,6 +32,13 @@ interface MenuItem {
     isVegan: boolean
     isGlutenFree: boolean
     spiceLevel: number
+    isAvailable: boolean
+    alternativeItem?: {
+        id: string
+        name: string
+        price: number
+        emoji?: string | null
+    }
 }
 
 interface Category {
@@ -47,6 +57,10 @@ interface Restaurant {
     rating: number | null
     deliveryTime: string | null
     themePrimary: string | null
+    themeAccent: string | null
+    mode?: 'table' | 'foodtruck'
+    billingEnabled?: boolean
+    paymentBeforeOrder?: boolean
     categories: Category[]
 }
 
@@ -75,6 +89,17 @@ export default function MenuPage() {
     const [razorpayOrderId, setRazorpayOrderId] = useState<string | null>(null)
     const [showRazorpayCheckout, setShowRazorpayCheckout] = useState(false)
 
+    // Customer name for food truck mode
+    const [customerName, setCustomerName] = useState('')
+    const [showUsernameModal, setShowUsernameModal] = useState(false)
+    const [tempUsername, setTempUsername] = useState('')
+
+    // Chef instructions state
+    const [chefInstructions, setChefInstructions] = useState('')
+
+    // Call waiter state
+    const [callingWaiter, setCallingWaiter] = useState(false)
+
     // Get table number from URL
     const query = new URLSearchParams(location.search)
     const tableNumber = parseInt(query.get('table') || '1')
@@ -96,16 +121,23 @@ export default function MenuPage() {
                 if (data.categories.length > 0) {
                     setActiveCategory(data.categories[0].id)
                 }
+                
+                // Check if QR access and show username modal
+                const isQRAccess = query.get('qr') === 'true'
+                const hasUsername = localStorage.getItem('customerName')
+                if (isQRAccess && !hasUsername && !customerName) {
+                    setShowUsernameModal(true)
+                }
             })
             .catch(err => {
                 console.error('Failed to fetch restaurant:', err)
                 setRestaurant(null)
                 setLoading(false)
             })
-        
+
         // Get payment provider and detect location asynchronously
         setPaymentProvider(getPaymentProvider())
-        
+
         detectLocation().then(location => {
             console.log('Location detected in MenuPage:', location)
         }).catch(err => {
@@ -190,7 +222,7 @@ export default function MenuPage() {
         if (existingItem) {
             newCart.set(item.id, { ...existingItem, quantity: existingItem.quantity + 1 })
         } else {
-            newCart.set(item.id, { ...item, quantity: 1 })
+            newCart.set(item.id, { ...item, quantity: 1, notes: '' })
         }
         setCart(newCart)
         toast.success('Added to cart!', {
@@ -201,6 +233,15 @@ export default function MenuPage() {
                 fontWeight: '600',
             },
         })
+    }
+
+    const handleUpdateNotes = (itemId: string, notes: string) => {
+        const newCart = new Map(cart)
+        const item = newCart.get(itemId)
+        if (item) {
+            newCart.set(itemId, { ...item, notes })
+        }
+        setCart(newCart)
     }
 
     const handleUpdateQuantity = (itemId: string, delta: number) => {
@@ -220,6 +261,32 @@ export default function MenuPage() {
     const handlePlaceOrder = async () => {
         if (!restaurant || cart.size === 0) return
 
+        // Validate customer name for food truck mode
+        if (restaurant.mode === 'foodtruck' && !customerName.trim()) {
+            toast.error('Please enter your name to place an order', {
+                duration: 3000,
+                style: {
+                    background: '#ef4444',
+                    color: '#fff',
+                    fontWeight: '600',
+                },
+            })
+            return
+        }
+
+        // If payment before order is enabled, show payment modal first
+        if (restaurant.paymentBeforeOrder) {
+            setShowPaymentModal(true)
+            return
+        }
+
+        // Otherwise, place order normally
+        await placeOrderAfterPayment()
+    }
+
+    const placeOrderAfterPayment = async () => {
+        if (!restaurant || cart.size === 0) return
+
         setPlacingOrder(true)
 
         try {
@@ -228,19 +295,27 @@ export default function MenuPage() {
                 name: item.name,
                 price: item.price,
                 quantity: item.quantity,
-                notes: null
+                notes: item.notes || null,
+                chefInstructions: chefInstructions || null
             }))
+
+            const requestBody: any = {
+                restaurantId: restaurant.id,
+                items: orderItems
+            }
+
+            if (restaurant.mode === 'foodtruck') {
+                requestBody.customerName = customerName.trim()
+            } else {
+                requestBody.tableNumber = tableNumber
+            }
 
             const response = await fetch('http://localhost:5001/api/orders', {
                 method: 'POST',
                 headers: {
                     'Content-Type': 'application/json',
                 },
-                body: JSON.stringify({
-                    restaurantId: restaurant.id,
-                    tableNumber: tableNumber,
-                    items: orderItems
-                })
+                body: JSON.stringify(requestBody)
             })
 
             if (!response.ok) {
@@ -285,6 +360,129 @@ export default function MenuPage() {
         }
     }
 
+    const handleCallWaiter = async () => {
+        if (!restaurant || callingWaiter) return
+
+        setCallingWaiter(true)
+
+        try {
+            const requestBody: any = {
+                restaurantId: restaurant.id
+            }
+
+            if (restaurant.mode === 'foodtruck') {
+                requestBody.customerName = customerName || 'Customer'
+            } else {
+                requestBody.tableNumber = tableNumber
+            }
+
+            await fetch('http://localhost:5001/api/waiter-calls/request', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(requestBody)
+            })
+
+            toast.success('Waiter has been notified!', {
+                duration: 2000,
+                style: {
+                    background: '#10b981',
+                    color: '#fff',
+                    fontWeight: '600',
+                },
+            })
+        } catch (error) {
+            console.error('Failed to call waiter:', error)
+            toast.error('Failed to call waiter. Please try again.', {
+                duration: 3000,
+                style: {
+                    background: '#ef4444',
+                    color: '#fff',
+                    fontWeight: '600',
+                },
+            })
+        } finally {
+            setCallingWaiter(false)
+        }
+    }
+
+    const handlePaymentBeforeOrder = async () => {
+        if (!restaurant || !selectedPaymentMethod) return
+
+        setPayingBill(true)
+
+        try {
+            const cartTotal = Array.from(cart.values()).reduce((sum, item) => sum + (item.price * item.quantity), 0)
+            let paymentSuccess = false
+
+            // Handle cash payment
+            if (selectedPaymentMethod === 'cash') {
+                const result = await processMockPayment('cash', cartTotal)
+                paymentSuccess = result.success
+                
+                toast.success('Cash payment confirmed! Placing your order...', {
+                    duration: 2000,
+                    style: {
+                        background: '#10b981',
+                        color: '#fff',
+                        fontWeight: '600',
+                    },
+                })
+            }
+            // Handle card payment
+            else if (selectedPaymentMethod === 'card') {
+                const result = await processMockPayment('card', cartTotal)
+                paymentSuccess = result.success
+                
+                toast.success('Card payment successful! Placing your order...', {
+                    duration: 2000,
+                    style: {
+                        background: '#10b981',
+                        color: '#fff',
+                        fontWeight: '600',
+                    },
+                })
+            }
+            // Handle UPI payment
+            else if (selectedPaymentMethod === 'upi') {
+                const result = await processMockPayment('upi', cartTotal)
+                paymentSuccess = result.success
+                
+                toast.success('UPI payment successful! Placing your order...', {
+                    duration: 2000,
+                    style: {
+                        background: '#10b981',
+                        color: '#fff',
+                        fontWeight: '600',
+                    },
+                })
+            }
+
+            if (!paymentSuccess) {
+                throw new Error('Payment verification failed')
+            }
+
+            // Close payment modal
+            setShowPaymentModal(false)
+            setSelectedPaymentMethod(null)
+
+            // Place the order after successful payment
+            await placeOrderAfterPayment()
+
+        } catch (error) {
+            console.error('Payment failed:', error)
+            toast.error('Payment failed. Please try again.', {
+                duration: 3000,
+                style: {
+                    background: '#ef4444',
+                    color: '#fff',
+                    fontWeight: '600',
+                },
+            })
+        } finally {
+            setPayingBill(false)
+        }
+    }
+
     const handlePayBill = async () => {
         if (!activeSession || !selectedPaymentMethod) return
 
@@ -307,12 +505,12 @@ export default function MenuPage() {
                             amount: activeSession.totalAmount
                         })
                     })
-                    
+
                     toast.success('Admin has been notified! Please proceed to counter.')
                 } catch (error) {
                     console.error('Failed to notify admin:', error)
                 }
-                
+
                 const result = await processMockPayment('cash', activeSession.totalAmount)
                 paymentSuccess = result.success
             }
@@ -385,6 +583,15 @@ export default function MenuPage() {
             // Close the session
             await closeSession(activeSession.id, selectedPaymentMethod)
 
+            // Emit socket event to notify kitchen that payment is completed
+            const socket = io('http://localhost:5001');
+            socket.emit('payment:completed', {
+                restaurantId: restaurant?.id,
+                sessionId: activeSession.id,
+                tableNumber: tableNumber
+            });
+            socket.disconnect();
+
             toast.success('Payment successful! Thank you!', {
                 duration: 3000,
                 style: {
@@ -426,6 +633,15 @@ export default function MenuPage() {
 
             // Close the session
             await closeSession(activeSession!.id, selectedPaymentMethod!)
+
+            // Emit socket event to notify kitchen that payment is completed
+            const socket = io('http://localhost:5001');
+            socket.emit('payment:completed', {
+                restaurantId: restaurant?.id,
+                sessionId: activeSession!.id,
+                tableNumber: tableNumber
+            });
+            socket.disconnect();
 
             toast.success('Payment successful! Thank you!', {
                 duration: 3000,
@@ -507,7 +723,11 @@ export default function MenuPage() {
                                     <h1 className="text-base sm:text-lg font-semibold text-gray-900 truncate">{restaurant.name}</h1>
                                     <p className="text-xs text-gray-600 flex items-center gap-1">
                                         <MapPin size={12} className="flex-shrink-0" />
-                                        <span>Table {tableNumber}</span>
+                                        {restaurant.mode === 'foodtruck' ? (
+                                            <span>Food Truck</span>
+                                        ) : (
+                                            <span>Table {tableNumber}</span>
+                                        )}
                                     </p>
                                 </div>
                             </div>
@@ -553,6 +773,38 @@ export default function MenuPage() {
                                 className="w-full pl-11 pr-4 py-3 bg-gray-50 border border-gray-200 rounded-lg focus:outline-none focus:border-orange-500 focus:bg-white text-sm transition-colors"
                             />
                         </div>
+                        
+                        {/* Customer Name Input for Food Truck Mode */}
+                        {restaurant.mode === 'foodtruck' && !customerName && (
+                            <div className="mt-3 bg-orange-50 border border-orange-200 rounded-lg p-3">
+                                <label className="block text-sm font-medium text-orange-900 mb-2">
+                                    👤 Enter your name to place an order
+                                </label>
+                                <input
+                                    type="text"
+                                    value={customerName}
+                                    onChange={(e) => setCustomerName(e.target.value)}
+                                    placeholder="Your name..."
+                                    className="w-full px-4 py-2 border border-orange-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-orange-500 focus:border-transparent text-sm"
+                                />
+                            </div>
+                        )}
+                        
+                        {restaurant.mode === 'foodtruck' && customerName && (
+                            <div className="mt-3 bg-green-50 border border-green-200 rounded-lg p-3 flex items-center justify-between">
+                                <div className="flex items-center gap-2">
+                                    <span className="text-green-700 font-medium text-sm">
+                                        👤 Ordering as: <strong>{customerName}</strong>
+                                    </span>
+                                </div>
+                                <button
+                                    onClick={() => setCustomerName('')}
+                                    className="text-green-700 hover:text-green-900 text-sm underline"
+                                >
+                                    Change
+                                </button>
+                            </div>
+                        )}
                     </div>
                 </div>
 
@@ -597,10 +849,33 @@ export default function MenuPage() {
                                     return (
                                         <div
                                             key={item.id}
-                                            className="flex gap-4 bg-white border border-gray-200 rounded-xl p-4 hover:shadow-md hover:border-orange-200 transition-all"
+                                            className={`flex gap-4 bg-white border border-gray-200 rounded-xl p-4 transition-all ${item.isAvailable !== false
+                                                    ? 'hover:shadow-md hover:border-orange-200'
+                                                    : 'opacity-60'
+                                                }`}
                                         >
                                             <div className="flex-1 min-w-0">
-                                                <h3 className="font-semibold text-gray-900 text-base mb-2">{item.name}</h3>
+                                                <div className="flex items-center gap-2 mb-2">
+                                                    <h3 className={`font-semibold text-base ${item.isAvailable !== false ? 'text-gray-900' : 'text-gray-500'}`}>
+                                                        {item.name}
+                                                    </h3>
+                                                    {item.isAvailable === false && (
+                                                        <span className="px-2 py-0.5 bg-gray-200 text-gray-600 rounded text-xs font-medium">
+                                                            Unavailable
+                                                        </span>
+                                                    )}
+                                                </div>
+
+                                                {/* Alternative Item Suggestion */}
+                                                {item.isAvailable === false && item.alternativeItem && (
+                                                    <div className="mb-3 p-2 bg-orange-50 border border-orange-200 rounded-lg">
+                                                        <p className="text-sm text-orange-700 font-medium flex items-center gap-2">
+                                                            <span>💡</span>
+                                                            Try <span className="font-bold">{item.alternativeItem.name}</span> instead
+                                                            <span className="text-orange-600">({formatCurrency(item.alternativeItem.price)})</span>
+                                                        </p>
+                                                    </div>
+                                                )}
 
                                                 {/* Dietary Tags */}
                                                 <div className="flex items-center gap-2 mb-2">
@@ -629,36 +904,42 @@ export default function MenuPage() {
                                                 <p className="text-sm text-gray-600 mb-3 leading-relaxed">{item.description}</p>
 
                                                 <div className="flex items-center justify-between">
-                                                    <span className="text-lg font-bold text-gray-900">
+                                                    <span className={`text-lg font-bold ${item.isAvailable !== false ? 'text-gray-900' : 'text-gray-500 line-through'}`}>
                                                         {formatCurrency(item.price)}
                                                     </span>
 
                                                     <div>
-                                                        {quantity === 0 ? (
-                                                            <button
-                                                                onClick={() => handleAddToCart(item)}
-                                                                className="px-6 py-2 bg-white border-2 border-orange-500 text-orange-500 rounded-lg font-semibold text-sm hover:bg-orange-50 transition-colors"
-                                                            >
-                                                                ADD
-                                                            </button>
+                                                        {item.isAvailable !== false ? (
+                                                            quantity === 0 ? (
+                                                                <button
+                                                                    onClick={() => handleAddToCart(item)}
+                                                                    className="px-6 py-2 bg-white border-2 border-orange-500 text-orange-500 rounded-lg font-semibold text-sm hover:bg-orange-50 transition-colors"
+                                                                >
+                                                                    ADD
+                                                                </button>
+                                                            ) : (
+                                                                <div className="flex items-center gap-3 bg-orange-500 rounded-lg px-3 py-2">
+                                                                    <button
+                                                                        onClick={() => handleUpdateQuantity(item.id, -1)}
+                                                                        className="text-white font-bold text-lg w-6 h-6 flex items-center justify-center hover:scale-110 transition-transform"
+                                                                    >
+                                                                        −
+                                                                    </button>
+                                                                    <span className="text-white font-bold min-w-[24px] text-center">
+                                                                        {quantity}
+                                                                    </span>
+                                                                    <button
+                                                                        onClick={() => handleUpdateQuantity(item.id, 1)}
+                                                                        className="text-white font-bold text-lg w-6 h-6 flex items-center justify-center hover:scale-110 transition-transform"
+                                                                    >
+                                                                        +
+                                                                    </button>
+                                                                </div>
+                                                            )
                                                         ) : (
-                                                            <div className="flex items-center gap-3 bg-orange-500 rounded-lg px-3 py-2">
-                                                                <button
-                                                                    onClick={() => handleUpdateQuantity(item.id, -1)}
-                                                                    className="text-white font-bold text-lg w-6 h-6 flex items-center justify-center hover:scale-110 transition-transform"
-                                                                >
-                                                                    −
-                                                                </button>
-                                                                <span className="text-white font-bold min-w-[24px] text-center">
-                                                                    {quantity}
-                                                                </span>
-                                                                <button
-                                                                    onClick={() => handleUpdateQuantity(item.id, 1)}
-                                                                    className="text-white font-bold text-lg w-6 h-6 flex items-center justify-center hover:scale-110 transition-transform"
-                                                                >
-                                                                    +
-                                                                </button>
-                                                            </div>
+                                                            <span className="px-4 py-2 bg-gray-100 text-gray-400 rounded-lg text-sm font-medium cursor-not-allowed">
+                                                                Unavailable
+                                                            </span>
                                                         )}
                                                     </div>
                                                 </div>
@@ -688,10 +969,20 @@ export default function MenuPage() {
                 {/* Cart Button */}
                 {totalItems > 0 && (
                     <div className="fixed bottom-0 left-0 right-0 z-50 bg-white border-t border-gray-200 shadow-lg">
-                        <div className="max-w-6xl mx-auto px-4 sm:px-6 py-4">
+                        <div className="max-w-6xl mx-auto px-4 sm:px-6 py-4 flex gap-3">
+                            {/* Call Waiter Button Component */}
+                            {restaurant && (
+                                <CallWaiterButton 
+                                    restaurantId={restaurant.id}
+                                    tableNumber={tableNumber}
+                                    customerName={customerName}
+                                />
+                            )}
+                            
+                            {/* View Cart Button */}
                             <button
                                 onClick={() => setIsCartOpen(true)}
-                                className="w-full bg-orange-500 text-white rounded-lg py-4 font-semibold flex items-center justify-between px-6 hover:bg-orange-600 transition-colors"
+                                className="flex-1 bg-orange-500 text-white rounded-lg py-4 font-semibold flex items-center justify-between px-6 hover:bg-orange-600 transition-colors"
                             >
                                 <div className="flex items-center gap-3">
                                     <div className="bg-white/20 rounded-lg px-2.5 py-1">
@@ -743,38 +1034,51 @@ export default function MenuPage() {
                                     <div className="space-y-4">
                                         {Array.from(cart.values()).map((item) => {
                                             return (
-                                                <div key={item.id} className="flex gap-4 items-start">
-                                                    <div className="w-16 h-16 rounded-lg overflow-hidden bg-gradient-to-br from-gray-100 to-gray-200 flex-shrink-0 flex items-center justify-center">
-                                                        {item.imageUrl ? (
-                                                            <img src={item.imageUrl} alt={item.name} className="w-full h-full object-cover" />
-                                                        ) : (
-                                                            <div className="text-gray-400 text-xs">No Image</div>
-                                                        )}
-                                                    </div>
+                                                <div key={item.id} className="border border-gray-200 rounded-lg p-3">
+                                                    <div className="flex gap-4 items-start mb-3">
+                                                        <div className="w-16 h-16 rounded-lg overflow-hidden bg-gradient-to-br from-gray-100 to-gray-200 flex-shrink-0 flex items-center justify-center">
+                                                            {item.imageUrl ? (
+                                                                <img src={item.imageUrl} alt={item.name} className="w-full h-full object-cover" />
+                                                            ) : (
+                                                                <div className="text-gray-400 text-xs">No Image</div>
+                                                            )}
+                                                        </div>
 
-                                                    <div className="flex-1 min-w-0">
-                                                        <h3 className="font-semibold text-gray-900 text-sm mb-1">{item.name}</h3>
-                                                        <p className="text-base font-bold text-gray-900">
-                                                            {formatCurrency(item.price * item.quantity)}
-                                                        </p>
-                                                    </div>
+                                                        <div className="flex-1 min-w-0">
+                                                            <h3 className="font-semibold text-gray-900 text-sm mb-1">{item.name}</h3>
+                                                            <p className="text-base font-bold text-gray-900">
+                                                                {formatCurrency(item.price * item.quantity)}
+                                                            </p>
+                                                        </div>
 
-                                                    <div className="flex items-center gap-2 border border-gray-300 rounded-lg px-2 py-1.5">
-                                                        <button
-                                                            onClick={() => handleUpdateQuantity(item.id, -1)}
-                                                            className="text-orange-500 font-bold w-6 h-6 flex items-center justify-center hover:bg-orange-50 rounded transition-colors"
-                                                        >
-                                                            −
-                                                        </button>
-                                                        <span className="font-semibold text-sm min-w-[24px] text-center">
-                                                            {item.quantity}
-                                                        </span>
-                                                        <button
-                                                            onClick={() => handleUpdateQuantity(item.id, 1)}
-                                                            className="text-orange-500 font-bold w-6 h-6 flex items-center justify-center hover:bg-orange-50 rounded transition-colors"
-                                                        >
-                                                            +
-                                                        </button>
+                                                        <div className="flex items-center gap-2 border border-gray-300 rounded-lg px-2 py-1.5">
+                                                            <button
+                                                                onClick={() => handleUpdateQuantity(item.id, -1)}
+                                                                className="text-orange-500 font-bold w-6 h-6 flex items-center justify-center hover:bg-orange-50 rounded transition-colors"
+                                                            >
+                                                                −
+                                                            </button>
+                                                            <span className="font-semibold text-sm min-w-[24px] text-center">
+                                                                {item.quantity}
+                                                            </span>
+                                                            <button
+                                                                onClick={() => handleUpdateQuantity(item.id, 1)}
+                                                                className="text-orange-500 font-bold w-6 h-6 flex items-center justify-center hover:bg-orange-50 rounded transition-colors"
+                                                            >
+                                                                +
+                                                            </button>
+                                                        </div>
+                                                    </div>
+                                                    
+                                                    {/* Chef Instructions */}
+                                                    <div className="mt-2">
+                                                        <input
+                                                            type="text"
+                                                            placeholder="Special instructions for chef (optional)"
+                                                            value={item.notes || ''}
+                                                            onChange={(e) => handleUpdateNotes(item.id, e.target.value)}
+                                                            className="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-orange-500 focus:border-transparent"
+                                                        />
                                                     </div>
                                                 </div>
                                             )
@@ -783,6 +1087,12 @@ export default function MenuPage() {
                                 </div>
 
                                 <div className="border-t border-gray-200 px-6 py-4 space-y-4 bg-gray-50">
+                                    {/* Chef Instructions Component */}
+                                    <ChefInstructions 
+                                        value={chefInstructions}
+                                        onChange={setChefInstructions}
+                                    />
+                                    
                                     <div className="flex items-center justify-between text-lg font-bold">
                                         <span className="text-gray-900">Total</span>
                                         <span className="text-gray-900">{formatCurrency(totalPrice)}</span>
@@ -801,7 +1111,7 @@ export default function MenuPage() {
                 </AnimatePresence>
 
                 {/* View Bill Button */}
-                {activeSession && activeSession.totalAmount > 0 && (
+                {activeSession && activeSession.totalAmount > 0 && restaurant.billingEnabled !== false && (
                     <div className="fixed bottom-24 right-4 z-40">
                         <button
                             onClick={() => setIsBillOpen(true)}
@@ -810,6 +1120,23 @@ export default function MenuPage() {
                             <Receipt size={20} />
                             <span className="font-semibold text-sm hidden sm:inline">View Bill</span>
                         </button>
+                    </div>
+                )}
+
+                {/* Pay at Counter Message - When billing is disabled */}
+                {activeSession && activeSession.totalAmount > 0 && restaurant.billingEnabled === false && (
+                    <div className="fixed bottom-24 right-4 z-40">
+                        <div className="bg-blue-500 text-white rounded-2xl p-4 shadow-lg max-w-xs">
+                            <div className="flex items-start gap-3">
+                                <div className="text-2xl">💵</div>
+                                <div>
+                                    <div className="font-bold text-sm mb-1">Pay at Counter</div>
+                                    <div className="text-xs opacity-90">
+                                        Please proceed to the counter to complete your payment
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
                     </div>
                 )}
 
@@ -839,7 +1166,9 @@ export default function MenuPage() {
                                     <div className="flex items-center justify-between">
                                         <div>
                                             <h2 className="text-2xl font-bold text-gray-900">Your Bill</h2>
-                                            <p className="text-sm text-gray-600">Table {tableNumber}</p>
+                                            <p className="text-sm text-gray-600">
+                                                {restaurant.mode === 'foodtruck' && customerName ? customerName : `Table ${tableNumber}`}
+                                            </p>
                                         </div>
                                         <button
                                             onClick={() => setIsBillOpen(false)}
@@ -891,14 +1220,29 @@ export default function MenuPage() {
                                             <span className="text-orange-500">{formatCurrency(activeSession.totalAmount)}</span>
                                         </div>
                                     </div>
-                                    <button
-                                        onClick={() => setShowPaymentModal(true)}
-                                        disabled={payingBill}
-                                        className="w-full bg-orange-500 text-white rounded-lg py-4 font-semibold hover:bg-orange-600 transition-colors disabled:bg-gray-400 disabled:cursor-not-allowed flex items-center justify-center gap-2"
-                                    >
-                                        <CreditCard size={20} />
-                                        Proceed to Payment
-                                    </button>
+                                    
+                                    {restaurant.billingEnabled !== false ? (
+                                        <button
+                                            onClick={() => setShowPaymentModal(true)}
+                                            disabled={payingBill}
+                                            className="w-full bg-orange-500 text-white rounded-lg py-4 font-semibold hover:bg-orange-600 transition-colors disabled:bg-gray-400 disabled:cursor-not-allowed flex items-center justify-center gap-2"
+                                        >
+                                            <CreditCard size={20} />
+                                            Proceed to Payment
+                                        </button>
+                                    ) : (
+                                        <div className="bg-blue-50 border-2 border-blue-200 rounded-lg p-4">
+                                            <div className="flex items-start gap-3">
+                                                <div className="text-2xl">💵</div>
+                                                <div>
+                                                    <div className="font-bold text-blue-900 mb-1">Pay at Counter</div>
+                                                    <div className="text-sm text-blue-700">
+                                                        Online payment is currently unavailable. Please proceed to the counter to complete your payment.
+                                                    </div>
+                                                </div>
+                                            </div>
+                                        </div>
+                                    )}
                                 </div>
                             </motion.div>
                         </>
@@ -931,7 +1275,13 @@ export default function MenuPage() {
                                     <div className="flex items-center justify-between">
                                         <div>
                                             <h2 className="text-2xl font-bold text-gray-900">Order Progress</h2>
-                                            <p className="text-sm text-gray-600">Table {tableNumber} • {sessionOrders.length} order{sessionOrders.length > 1 ? 's' : ''}</p>
+                                            <p className="text-sm text-gray-600">
+                                                {restaurant.mode === 'foodtruck' && customerName ? (
+                                                    <>{customerName} • {sessionOrders.length} order{sessionOrders.length > 1 ? 's' : ''}</>
+                                                ) : (
+                                                    <>Table {tableNumber} • {sessionOrders.length} order{sessionOrders.length > 1 ? 's' : ''}</>
+                                                )}
+                                            </p>
                                         </div>
                                         <button
                                             onClick={() => setIsProgressOpen(false)}
@@ -1034,7 +1384,7 @@ export default function MenuPage() {
 
                 {/* Payment Gateway Modal */}
                 <AnimatePresence>
-                    {showPaymentModal && activeSession && (
+                    {showPaymentModal && (restaurant?.paymentBeforeOrder ? cart.size > 0 : activeSession) && (
                         <>
                             <motion.div
                                 className="fixed inset-0 bg-black/60 z-[60]"
@@ -1057,8 +1407,14 @@ export default function MenuPage() {
                                 <div className="px-6 py-4 border-b border-gray-200">
                                     <div className="flex items-center justify-between">
                                         <div>
-                                            <h2 className="text-2xl font-bold text-gray-900">Payment</h2>
-                                            <p className="text-sm text-gray-600">Choose your payment method</p>
+                                            <h2 className="text-2xl font-bold text-gray-900">
+                                                {restaurant?.paymentBeforeOrder ? 'Pay to Order' : 'Payment'}
+                                            </h2>
+                                            <p className="text-sm text-gray-600">
+                                                {restaurant?.paymentBeforeOrder 
+                                                    ? 'Complete payment to place your order' 
+                                                    : 'Choose your payment method'}
+                                            </p>
                                         </div>
                                         {!payingBill && (
                                             <button
@@ -1075,30 +1431,33 @@ export default function MenuPage() {
                                     {/* Amount Summary */}
                                     <div className="bg-gradient-to-br from-orange-50 to-orange-100 rounded-xl p-4 mb-6 border border-orange-200">
                                         <div className="text-sm text-gray-600 mb-1">Total Amount</div>
-                                        <div className="text-3xl font-bold text-gray-900">{formatCurrency(activeSession.totalAmount)}</div>
+                                        <div className="text-3xl font-bold text-gray-900">
+                                            {formatCurrency(
+                                                restaurant?.paymentBeforeOrder 
+                                                    ? Array.from(cart.values()).reduce((sum, item) => sum + (item.price * item.quantity), 0)
+                                                    : activeSession?.totalAmount || 0
+                                            )}
+                                        </div>
                                     </div>
 
                                     {/* Payment Methods */}
                                     <div className="space-y-3 mb-6">
                                         <h3 className="text-sm font-semibold text-gray-700 uppercase tracking-wide mb-3">Select Payment Method</h3>
-                                        
+
                                         {/* Credit/Debit Card */}
                                         <button
                                             onClick={() => setSelectedPaymentMethod('card')}
                                             disabled={payingBill}
-                                            className={`w-full p-4 rounded-xl border-2 transition-all text-left ${
-                                                selectedPaymentMethod === 'card'
-                                                    ? 'border-orange-500 bg-orange-50'
-                                                    : 'border-gray-200 bg-white hover:border-gray-300'
-                                            } ${payingBill ? 'opacity-50 cursor-not-allowed' : ''}`}
+                                            className={`w-full p-4 rounded-xl border-2 transition-all text-left ${selectedPaymentMethod === 'card'
+                                                ? 'border-orange-500 bg-orange-50'
+                                                : 'border-gray-200 bg-white hover:border-gray-300'
+                                                } ${payingBill ? 'opacity-50 cursor-not-allowed' : ''}`}
                                         >
                                             <div className="flex items-center gap-3">
-                                                <div className={`w-12 h-12 rounded-lg flex items-center justify-center ${
-                                                    selectedPaymentMethod === 'card' ? 'bg-orange-500' : 'bg-gray-100'
-                                                }`}>
-                                                    <CreditCard className={`w-6 h-6 ${
-                                                        selectedPaymentMethod === 'card' ? 'text-white' : 'text-gray-600'
-                                                    }`} />
+                                                <div className={`w-12 h-12 rounded-lg flex items-center justify-center ${selectedPaymentMethod === 'card' ? 'bg-orange-500' : 'bg-gray-100'
+                                                    }`}>
+                                                    <CreditCard className={`w-6 h-6 ${selectedPaymentMethod === 'card' ? 'text-white' : 'text-gray-600'
+                                                        }`} />
                                                 </div>
                                                 <div className="flex-1">
                                                     <div className="font-semibold text-gray-900">Credit / Debit Card</div>
@@ -1118,19 +1477,16 @@ export default function MenuPage() {
                                         <button
                                             onClick={() => setSelectedPaymentMethod('upi')}
                                             disabled={payingBill}
-                                            className={`w-full p-4 rounded-xl border-2 transition-all text-left ${
-                                                selectedPaymentMethod === 'upi'
-                                                    ? 'border-orange-500 bg-orange-50'
-                                                    : 'border-gray-200 bg-white hover:border-gray-300'
-                                            } ${payingBill ? 'opacity-50 cursor-not-allowed' : ''}`}
+                                            className={`w-full p-4 rounded-xl border-2 transition-all text-left ${selectedPaymentMethod === 'upi'
+                                                ? 'border-orange-500 bg-orange-50'
+                                                : 'border-gray-200 bg-white hover:border-gray-300'
+                                                } ${payingBill ? 'opacity-50 cursor-not-allowed' : ''}`}
                                         >
                                             <div className="flex items-center gap-3">
-                                                <div className={`w-12 h-12 rounded-lg flex items-center justify-center ${
-                                                    selectedPaymentMethod === 'upi' ? 'bg-orange-500' : 'bg-gray-100'
-                                                }`}>
-                                                    <span className={`text-xl font-bold ${
-                                                        selectedPaymentMethod === 'upi' ? 'text-white' : 'text-gray-600'
-                                                    }`}>₹</span>
+                                                <div className={`w-12 h-12 rounded-lg flex items-center justify-center ${selectedPaymentMethod === 'upi' ? 'bg-orange-500' : 'bg-gray-100'
+                                                    }`}>
+                                                    <span className={`text-xl font-bold ${selectedPaymentMethod === 'upi' ? 'text-white' : 'text-gray-600'
+                                                        }`}>₹</span>
                                                 </div>
                                                 <div className="flex-1">
                                                     <div className="font-semibold text-gray-900">UPI</div>
@@ -1150,19 +1506,16 @@ export default function MenuPage() {
                                         <button
                                             onClick={() => setSelectedPaymentMethod('cash')}
                                             disabled={payingBill}
-                                            className={`w-full p-4 rounded-xl border-2 transition-all text-left ${
-                                                selectedPaymentMethod === 'cash'
-                                                    ? 'border-orange-500 bg-orange-50'
-                                                    : 'border-gray-200 bg-white hover:border-gray-300'
-                                            } ${payingBill ? 'opacity-50 cursor-not-allowed' : ''}`}
+                                            className={`w-full p-4 rounded-xl border-2 transition-all text-left ${selectedPaymentMethod === 'cash'
+                                                ? 'border-orange-500 bg-orange-50'
+                                                : 'border-gray-200 bg-white hover:border-gray-300'
+                                                } ${payingBill ? 'opacity-50 cursor-not-allowed' : ''}`}
                                         >
                                             <div className="flex items-center gap-3">
-                                                <div className={`w-12 h-12 rounded-lg flex items-center justify-center ${
-                                                    selectedPaymentMethod === 'cash' ? 'bg-orange-500' : 'bg-gray-100'
-                                                }`}>
-                                                    <span className={`text-2xl ${
-                                                        selectedPaymentMethod === 'cash' ? 'text-white' : 'text-gray-600'
-                                                    }`}>💵</span>
+                                                <div className={`w-12 h-12 rounded-lg flex items-center justify-center ${selectedPaymentMethod === 'cash' ? 'bg-orange-500' : 'bg-gray-100'
+                                                    }`}>
+                                                    <span className={`text-2xl ${selectedPaymentMethod === 'cash' ? 'text-white' : 'text-gray-600'
+                                                        }`}>💵</span>
                                                 </div>
                                                 <div className="flex-1">
                                                     <div className="font-semibold text-gray-900">Cash</div>
@@ -1314,7 +1667,7 @@ export default function MenuPage() {
 
                                 <div className="border-t border-gray-200 px-6 py-4 bg-gray-50">
                                     <button
-                                        onClick={handlePayBill}
+                                        onClick={restaurant?.paymentBeforeOrder ? handlePaymentBeforeOrder : handlePayBill}
                                         disabled={!selectedPaymentMethod || payingBill}
                                         className="w-full bg-orange-500 text-white rounded-lg py-4 font-semibold hover:bg-orange-600 transition-colors disabled:bg-gray-400 disabled:cursor-not-allowed flex items-center justify-center gap-2"
                                     >
@@ -1350,6 +1703,62 @@ export default function MenuPage() {
                         onDismiss={handleRazorpayDismiss}
                     />
                 )}
+
+                {/* QR Code Username Modal */}
+                <AnimatePresence>
+                    {showUsernameModal && (
+                        <>
+                            <motion.div
+                                className="fixed inset-0 bg-black/50 z-50"
+                                initial={{ opacity: 0 }}
+                                animate={{ opacity: 1 }}
+                                exit={{ opacity: 0 }}
+                            />
+                            <motion.div
+                                className="fixed inset-0 z-50 flex items-center justify-center p-4"
+                                initial={{ scale: 0.95, opacity: 0 }}
+                                animate={{ scale: 1, opacity: 1 }}
+                                exit={{ scale: 0.95, opacity: 0 }}
+                            >
+                                <div className="bg-white rounded-2xl p-6 w-full max-w-md shadow-2xl">
+                                    <h2 className="text-2xl font-bold text-gray-900 mb-2">Welcome! 👋</h2>
+                                    <p className="text-gray-600 mb-6">Please enter your name to continue ordering</p>
+                                    
+                                    <input
+                                        type="text"
+                                        value={tempUsername}
+                                        onChange={(e) => setTempUsername(e.target.value)}
+                                        placeholder="Your name..."
+                                        className="w-full px-4 py-3 border-2 border-gray-300 rounded-lg focus:outline-none focus:border-orange-500 focus:ring-2 focus:ring-orange-200 text-base mb-4"
+                                        autoFocus
+                                        onKeyPress={(e) => {
+                                            if (e.key === 'Enter' && tempUsername.trim()) {
+                                                setCustomerName(tempUsername)
+                                                localStorage.setItem('customerName', tempUsername)
+                                                setShowUsernameModal(false)
+                                            }
+                                        }}
+                                    />
+                                    
+                                    <button
+                                        onClick={() => {
+                                            if (tempUsername.trim()) {
+                                                setCustomerName(tempUsername)
+                                                localStorage.setItem('customerName', tempUsername)
+                                                setShowUsernameModal(false)
+                                            } else {
+                                                toast.error('Please enter your name')
+                                            }
+                                        }}
+                                        className="w-full bg-orange-500 text-white px-4 py-3 rounded-lg hover:bg-orange-600 transition-colors font-semibold"
+                                    >
+                                        Continue
+                                    </button>
+                                </div>
+                            </motion.div>
+                        </>
+                    )}
+                </AnimatePresence>
             </div>
         </>
     )
