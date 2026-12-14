@@ -66,4 +66,4 @@ Run the tests with `npm test`.
 
 ## Author
 
-Rahul Reddy Ekkati · [LinkedIn](https://www.linkedin.com/in/rahul-reddy-ekkati-7a72a438b/)
+Rahul Reddy Ekkati · [LinkedIn](https://www.linkedin.com/in/rahulreddyekkati/)
